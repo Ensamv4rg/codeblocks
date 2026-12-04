@@ -1,0 +1,186 @@
+import { create } from 'zustand';
+import { DEFAULT_PARAMS } from '../sim/engine';
+import type { SimCommand } from '../sim/protocol';
+import { rollup, Tree, visibleEdges, type ViewEdge, type ViewNode, type VisEdge } from '../model/tree';
+import type {
+  CodeGraph, EdgeOverride, NodeOverride, Scenario, SimParams, Snapshot,
+} from '../model/types';
+
+export type Selection = { type: 'node' | 'edge'; id: string } | null;
+
+export interface HistoryPoint {
+  t: number;
+  entries: { latencyMs: number; success: number }[];
+}
+
+interface AppState {
+  graph: CodeGraph;
+  tree: Tree;
+  expanded: Set<string>;
+  visEdges: VisEdge[];
+  selection: Selection;
+  params: SimParams;
+  nodeOverrides: Record<string, NodeOverride>;
+  edgeOverrides: Record<string, EdgeOverride>;
+  running: boolean;
+  showLabels: boolean;
+  activeScenario: string | null;
+  snapshot: Snapshot | null;
+  history: HistoryPoint[];
+  viewNodes: Record<string, ViewNode>;
+  viewEdges: Record<string, ViewEdge>;
+
+  loadGraph(graph: CodeGraph): void;
+  toggleExpand(id: string): void;
+  setLevel(level: number): void;
+  select(sel: Selection): void;
+  setParams(p: Partial<SimParams>): void;
+  setNodeOverride(id: string, ov: Partial<NodeOverride>): void;
+  setEdgeOverride(id: string, ov: Partial<EdgeOverride>): void;
+  applyScenario(s: Scenario | null): void;
+  resetSim(): void;
+  setRunning(v: boolean): void;
+  setShowLabels(v: boolean): void;
+  applySnapshot(s: Snapshot): void;
+}
+
+const HISTORY_LEN = 150;
+
+const worker = new Worker(new URL('../sim/worker.ts', import.meta.url), { type: 'module' });
+const send = (cmd: SimCommand) => worker.postMessage(cmd);
+
+function clean<T extends object>(o: T): T {
+  const r = { ...o } as Record<string, unknown>;
+  for (const k of Object.keys(r)) if (r[k] === undefined) delete r[k];
+  return r as T;
+}
+
+export const useApp = create<AppState>((set, get) => {
+  const derive = (tree: Tree, expanded: Set<string>, snapshot: Snapshot | null) => {
+    const visEdges = visibleEdges(tree, expanded);
+    const view = snapshot ? rollup(tree, expanded, visEdges, snapshot) : { nodes: {}, edges: {} };
+    return { visEdges, viewNodes: view.nodes, viewEdges: view.edges };
+  };
+
+  const pushOverrides = () => {
+    const { nodeOverrides, edgeOverrides } = get();
+    send({ type: 'overrides', nodes: nodeOverrides, edges: edgeOverrides });
+  };
+
+  return {
+    graph: null as unknown as CodeGraph,
+    tree: null as unknown as Tree,
+    expanded: new Set(),
+    visEdges: [],
+    selection: null,
+    params: DEFAULT_PARAMS,
+    nodeOverrides: {},
+    edgeOverrides: {},
+    running: true,
+    showLabels: true,
+    activeScenario: null,
+    snapshot: null,
+    history: [],
+    viewNodes: {},
+    viewEdges: {},
+
+    loadGraph(graph) {
+      const tree = new Tree(graph);
+      const expanded = tree.expandedForLevel(1);
+      set({
+        graph, tree, expanded, selection: null, params: DEFAULT_PARAMS,
+        nodeOverrides: {}, edgeOverrides: {}, snapshot: null, history: [], activeScenario: null,
+        ...derive(tree, expanded, null),
+      });
+      send({ type: 'load', graph, params: DEFAULT_PARAMS });
+      send({ type: 'running', value: get().running });
+    },
+
+    toggleExpand(id) {
+      const { tree, snapshot } = get();
+      if (!tree.isGroup(id)) return;
+      const expanded = new Set(get().expanded);
+      if (expanded.has(id)) {
+        // Collapsing a group also collapses everything inside it.
+        for (const [d, anc] of tree.ancestors) if (anc.includes(id)) expanded.delete(d);
+        expanded.delete(id);
+      } else {
+        for (const a of tree.ancestors.get(id) ?? []) expanded.add(a);
+        expanded.add(id);
+      }
+      set({ expanded, ...derive(tree, expanded, snapshot) });
+    },
+
+    setLevel(level) {
+      const { tree, snapshot } = get();
+      const expanded = tree.expandedForLevel(level);
+      set({ expanded, ...derive(tree, expanded, snapshot) });
+    },
+
+    select(selection) {
+      set({ selection });
+    },
+
+    setParams(p) {
+      const params = { ...get().params, ...p };
+      set({ params, activeScenario: null });
+      send({ type: 'params', params });
+    },
+
+    setNodeOverride(id, ov) {
+      const merged = clean({ ...get().nodeOverrides[id], ...ov });
+      const nodeOverrides = { ...get().nodeOverrides, [id]: merged };
+      if (Object.keys(merged).length === 0) delete nodeOverrides[id];
+      set({ nodeOverrides, activeScenario: null });
+      pushOverrides();
+    },
+
+    setEdgeOverride(id, ov) {
+      const merged = clean({ ...get().edgeOverrides[id], ...ov });
+      const edgeOverrides = { ...get().edgeOverrides, [id]: merged };
+      if (Object.keys(merged).length === 0) delete edgeOverrides[id];
+      set({ edgeOverrides, activeScenario: null });
+      pushOverrides();
+    },
+
+    applyScenario(s) {
+      const params = { ...DEFAULT_PARAMS, ...(s?.params ?? {}) };
+      set({
+        params,
+        nodeOverrides: { ...(s?.nodeOverrides ?? {}) },
+        edgeOverrides: { ...(s?.edgeOverrides ?? {}) },
+        activeScenario: s?.name ?? null,
+      });
+      send({ type: 'params', params });
+      pushOverrides();
+    },
+
+    resetSim() {
+      set({ history: [] });
+      send({ type: 'reset' });
+    },
+
+    setRunning(running) {
+      set({ running });
+      send({ type: 'running', value: running });
+    },
+
+    setShowLabels(showLabels) {
+      set({ showLabels });
+    },
+
+    applySnapshot(snapshot) {
+      const { tree, expanded, visEdges } = get();
+      if (!tree) return;
+      const view = rollup(tree, expanded, visEdges, snapshot);
+      const point: HistoryPoint = {
+        t: snapshot.t,
+        entries: snapshot.entries.map((e) => ({ latencyMs: e.latencyMs, success: e.success })),
+      };
+      const history = [...get().history, point].slice(-HISTORY_LEN);
+      set({ snapshot, history, viewNodes: view.nodes, viewEdges: view.edges });
+    },
+  };
+});
+
+worker.onmessage = (ev: MessageEvent<Snapshot>) => useApp.getState().applySnapshot(ev.data);

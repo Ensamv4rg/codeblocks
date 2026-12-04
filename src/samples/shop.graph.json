@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "name": "Example shop",
+  "description": "A hand-written example: five services in four languages, three datastores and two external APIs.",
+  "entrypoints": [
+    { "name": "Browse products", "target": "gateway.routes.handleBrowse", "rps": 300 },
+    { "name": "Checkout", "target": "gateway.routes.handleCheckout", "rps": 25 }
+  ],
+  "nodes": [
+    { "id": "gateway", "name": "API Gateway", "kind": "service", "language": "TypeScript" },
+    { "id": "gateway.routes", "name": "routes", "kind": "module", "parent": "gateway" },
+    { "id": "gateway.routes.handleBrowse", "name": "handleBrowse", "kind": "function", "parent": "gateway.routes", "src": "gateway/src/routes.ts:14", "cost": { "complexity": "O(1)" }, "concurrency": 256 },
+    { "id": "gateway.routes.handleCheckout", "name": "handleCheckout", "kind": "function", "parent": "gateway.routes", "src": "gateway/src/routes.ts:38", "cost": { "complexity": "O(1)" }, "concurrency": 256 },
+    { "id": "gateway.auth", "name": "auth", "kind": "module", "parent": "gateway" },
+    { "id": "gateway.auth.verifyToken", "name": "verifyToken", "kind": "function", "parent": "gateway.auth", "src": "gateway/src/auth.ts:9", "description": "Looks the session up in Redis. There is no fallback, so Redis is a hard dependency of every request.", "cost": { "complexity": "O(1)", "baseMs": 0.3 } },
+
+    { "id": "catalog", "name": "Catalog", "kind": "service", "language": "Python" },
+    { "id": "catalog.api", "name": "api", "kind": "module", "parent": "catalog" },
+    { "id": "catalog.api.getProducts", "name": "get_products", "kind": "function", "parent": "catalog.api", "src": "catalog/api.py:22", "cost": { "complexity": "O(1)" }, "concurrency": 48 },
+    { "id": "catalog.search", "name": "search", "kind": "module", "parent": "catalog" },
+    { "id": "catalog.search.rankResults", "name": "rank_results", "kind": "function", "parent": "catalog.search", "src": "catalog/search.py:61", "description": "Sorts candidate products by score.", "cost": { "complexity": "O(n log n)" } },
+    { "id": "catalog.repo", "name": "repo", "kind": "module", "parent": "catalog" },
+    { "id": "catalog.repo.queryProducts", "name": "query_products", "kind": "function", "parent": "catalog.repo", "src": "catalog/repo.py:17", "cost": { "complexity": "O(n)" } },
+
+    { "id": "orders", "name": "Orders", "kind": "service", "language": "Java" },
+    { "id": "orders.api", "name": "OrderController", "kind": "module", "parent": "orders" },
+    { "id": "orders.api.createOrder", "name": "createOrder", "kind": "function", "parent": "orders.api", "src": "orders/src/main/java/shop/orders/OrderController.java:51", "cost": { "complexity": "O(1)" }, "concurrency": 32 },
+    { "id": "orders.validation", "name": "CartValidator", "kind": "module", "parent": "orders" },
+    { "id": "orders.validation.validateCart", "name": "validateCart", "kind": "function", "parent": "orders.validation", "src": "orders/src/main/java/shop/orders/CartValidator.java:20", "description": "Checks every cart line against the catalog (one HTTP call per request).", "cost": { "complexity": "O(n)" } },
+    { "id": "orders.pricing", "name": "PricingEngine", "kind": "module", "parent": "orders" },
+    { "id": "orders.pricing.applyDiscounts", "name": "applyDiscounts", "kind": "function", "parent": "orders.pricing", "src": "orders/src/main/java/shop/orders/PricingEngine.java:88", "description": "Nested loop: every promotion is tested against every cart line.", "cost": { "complexity": "O(n^2)" } },
+    { "id": "orders.repo", "name": "OrderRepository", "kind": "module", "parent": "orders" },
+    { "id": "orders.repo.insertOrder", "name": "insertOrder", "kind": "function", "parent": "orders.repo", "src": "orders/src/main/java/shop/orders/OrderRepository.java:33", "cost": { "complexity": "O(n)" } },
+
+    { "id": "payments", "name": "Payments", "kind": "service", "language": "C#" },
+    { "id": "payments.api", "name": "PaymentsController", "kind": "module", "parent": "payments" },
+    { "id": "payments.api.charge", "name": "Charge", "kind": "function", "parent": "payments.api", "src": "Payments/Controllers/PaymentsController.cs:27", "cost": { "complexity": "O(1)" }, "concurrency": 16 },
+    { "id": "payments.fraud", "name": "FraudScorer", "kind": "module", "parent": "payments" },
+    { "id": "payments.fraud.scoreTransaction", "name": "ScoreTransaction", "kind": "function", "parent": "payments.fraud", "src": "Payments/Fraud/FraudScorer.cs:40", "cost": { "complexity": "?", "unknownReason": "while-loop runs until the rule engine converges; the bound depends on the data", "assumedMs": 12 } },
+    { "id": "payments.gateway", "name": "StripeClient", "kind": "module", "parent": "payments" },
+    { "id": "payments.gateway.callStripe", "name": "CreateCharge", "kind": "function", "parent": "payments.gateway", "src": "Payments/Gateway/StripeClient.cs:15", "cost": { "complexity": "O(1)" } },
+    { "id": "payments.ledger", "name": "LedgerRecorder", "kind": "module", "parent": "payments" },
+    { "id": "payments.ledger.recordLedger", "name": "Record", "kind": "function", "parent": "payments.ledger", "src": "Payments/Ledger/LedgerRecorder.cs:22", "cost": { "complexity": "O(1)" } },
+
+    { "id": "notifications", "name": "Notifications", "kind": "service", "language": "TypeScript" },
+    { "id": "notifications.consumer", "name": "consumer", "kind": "module", "parent": "notifications" },
+    { "id": "notifications.consumer.onOrderCreated", "name": "onOrderCreated", "kind": "function", "parent": "notifications.consumer", "src": "notifications/src/consumer.ts:12", "cost": { "complexity": "O(1)" }, "concurrency": 8 },
+    { "id": "notifications.email", "name": "email", "kind": "module", "parent": "notifications" },
+    { "id": "notifications.email.renderTemplate", "name": "renderTemplate", "kind": "function", "parent": "notifications.email", "src": "notifications/src/email.ts:30", "cost": { "complexity": "O(n)" } },
+    { "id": "notifications.email.sendEmail", "name": "sendEmail", "kind": "function", "parent": "notifications.email", "src": "notifications/src/email.ts:58", "cost": { "complexity": "O(1)" } },
+
+    { "id": "postgres", "name": "PostgreSQL", "kind": "datastore", "cost": { "complexity": "O(1)", "io": "db", "baseMs": 6 }, "concurrency": 40 },
+    { "id": "redis", "name": "Redis", "kind": "datastore", "cost": { "complexity": "O(1)", "io": "cache", "baseMs": 0.8 }, "concurrency": 200 },
+    { "id": "kafka", "name": "Kafka: order-events", "kind": "queue", "cost": { "complexity": "O(1)", "io": "queue", "baseMs": 2 }, "concurrency": 500 },
+    { "id": "stripe", "name": "Stripe API", "kind": "external", "cost": { "complexity": "O(1)", "io": "http", "baseMs": 220 }, "concurrency": 100 },
+    { "id": "sendgrid", "name": "SendGrid API", "kind": "external", "cost": { "complexity": "O(1)", "io": "http", "baseMs": 150 }, "concurrency": 20 }
+  ],
+  "edges": [
+    { "from": "gateway.routes.handleBrowse", "to": "gateway.auth.verifyToken", "kind": "call" },
+    { "from": "gateway.routes.handleCheckout", "to": "gateway.auth.verifyToken", "kind": "call" },
+    { "from": "gateway.auth.verifyToken", "to": "redis", "kind": "cache", "timeoutMs": 50, "retries": 1 },
+    { "from": "gateway.routes.handleBrowse", "to": "catalog.api.getProducts", "kind": "http", "timeoutMs": 1500, "retries": 1 },
+    { "from": "gateway.routes.handleCheckout", "to": "orders.api.createOrder", "kind": "http", "timeoutMs": 5000 },
+
+    { "from": "catalog.api.getProducts", "to": "redis", "kind": "cache", "timeoutMs": 50, "fallback": true, "note": "Cache read; a miss or failure falls through to the database." },
+    { "from": "catalog.api.getProducts", "to": "catalog.search.rankResults", "kind": "call" },
+    { "from": "catalog.api.getProducts", "to": "catalog.repo.queryProducts", "kind": "call" },
+    { "from": "catalog.repo.queryProducts", "to": "postgres", "kind": "db", "timeoutMs": 1000 },
+
+    { "from": "orders.api.createOrder", "to": "orders.validation.validateCart", "kind": "call" },
+    { "from": "orders.validation.validateCart", "to": "catalog.api.getProducts", "kind": "http", "timeoutMs": 800, "retries": 2, "note": "Short timeout with 2 retries: if Catalog slows down, this multiplies the load on it." },
+    { "from": "orders.api.createOrder", "to": "orders.pricing.applyDiscounts", "kind": "call" },
+    { "from": "orders.api.createOrder", "to": "payments.api.charge", "kind": "http", "timeoutMs": 3000, "retries": 1 },
+    { "from": "orders.api.createOrder", "to": "orders.repo.insertOrder", "kind": "call" },
+    { "from": "orders.repo.insertOrder", "to": "postgres", "kind": "db", "timeoutMs": 1000 },
+    { "from": "orders.api.createOrder", "to": "kafka", "kind": "queue", "timeoutMs": 500, "note": "Publish OrderCreated (waits for the broker's ack)." },
+    { "from": "kafka", "to": "notifications.consumer.onOrderCreated", "kind": "queue", "sync": false },
+
+    { "from": "notifications.consumer.onOrderCreated", "to": "notifications.email.renderTemplate", "kind": "call" },
+    { "from": "notifications.consumer.onOrderCreated", "to": "notifications.email.sendEmail", "kind": "call" },
+    { "from": "notifications.email.sendEmail", "to": "sendgrid", "kind": "http", "timeoutMs": 5000, "retries": 3 },
+
+    { "from": "payments.api.charge", "to": "payments.fraud.scoreTransaction", "kind": "call" },
+    { "from": "payments.api.charge", "to": "payments.gateway.callStripe", "kind": "call" },
+    { "from": "payments.gateway.callStripe", "to": "stripe", "kind": "http", "timeoutMs": 2500, "retries": 2 },
+    { "from": "payments.api.charge", "to": "payments.ledger.recordLedger", "kind": "call", "confidence": "maybe", "note": "Resolved through dynamic dispatch on IPaymentRecorder: one of two implementations." },
+    { "from": "payments.ledger.recordLedger", "to": "postgres", "kind": "db", "timeoutMs": 1000 }
+  ],
+  "scenarios": [
+    { "name": "Stripe slows down", "description": "Stripe takes ~1.1s instead of 220ms. Payments' 16 workers fill up, Orders waits on them, and Checkout fails while Browse is fine.", "nodeOverrides": { "stripe": { "extraMs": 900 } } },
+    { "name": "Redis goes down", "description": "Catalog survives (its cache read has a fallback), but verifyToken has none, so every request fails.", "nodeOverrides": { "redis": { "killed": true } } },
+    { "name": "Postgres goes down", "description": "Catalog, Orders and the ledger all depend on it.", "nodeOverrides": { "postgres": { "killed": true } } },
+    { "name": "Catalog slows down", "description": "+700ms in get_products. validateCart's 800ms timeout plus 2 retries starts a retry storm on top of Browse traffic.", "nodeOverrides": { "catalog.api.getProducts": { "extraMs": 700 } } },
+    { "name": "Black Friday", "description": "4× traffic and big carts (n = 3000): the O(n^2) discount loop becomes the bottleneck.", "params": { "rpsMultiplier": 4, "n": 3000 } },
+    { "name": "SendGrid outage", "description": "The email call is async: checkout keeps working and only the notification path fails.", "nodeOverrides": { "sendgrid": { "killed": true } } }
+  ]
+}

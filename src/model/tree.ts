@@ -1,0 +1,215 @@
+// The node hierarchy (service > module > class > function) and the "rollup"
+// that turns leaf-level edges and metrics into what is visible at the current
+// zoom level.
+
+import { CLIENT_ID, clientNode, entryEdges, normalizeEdges, type NEdge } from './graph';
+import type { CodeGraph, GraphNode, Snapshot } from './types';
+
+export class Tree {
+  readonly byId = new Map<string, GraphNode>();
+  readonly children = new Map<string, string[]>();
+  readonly roots: string[] = [];
+  /** Ancestors from the root down to (not including) the node. */
+  readonly ancestors = new Map<string, string[]>();
+  readonly depth = new Map<string, number>();
+  readonly leavesUnder = new Map<string, string[]>();
+  /** Leaf-level edges, including the synthetic entrypoint edges. */
+  readonly edges: NEdge[];
+  readonly maxDepth: number;
+
+  constructor(readonly graph: CodeGraph) {
+    const nodes = graph.entrypoints.length ? [clientNode(), ...graph.nodes] : graph.nodes;
+    for (const n of nodes) {
+      this.byId.set(n.id, n);
+      this.children.set(n.id, []);
+    }
+    for (const n of nodes) {
+      if (n.parent && this.byId.has(n.parent)) this.children.get(n.parent)!.push(n.id);
+      else this.roots.push(n.id);
+    }
+    let maxDepth = 0;
+    const walk = (id: string, path: string[]) => {
+      this.ancestors.set(id, path);
+      this.depth.set(id, path.length);
+      maxDepth = Math.max(maxDepth, path.length);
+      const kids = this.children.get(id)!;
+      const leaves: string[] = [];
+      if (kids.length === 0) leaves.push(id);
+      for (const k of kids) leaves.push(...walk(k, [...path, id]));
+      this.leavesUnder.set(id, leaves);
+      return leaves;
+    };
+    for (const r of this.roots) walk(r, []);
+    this.maxDepth = maxDepth;
+    this.edges = [...entryEdges(graph), ...normalizeEdges(graph.edges)];
+  }
+
+  isGroup(id: string): boolean {
+    return (this.children.get(id)?.length ?? 0) > 0;
+  }
+
+  /** The node that represents `leaf` on screen: its highest collapsed ancestor, or itself. */
+  rep(leaf: string, expanded: Set<string>): string {
+    for (const a of this.ancestors.get(leaf) ?? []) if (!expanded.has(a)) return a;
+    return leaf;
+  }
+
+  /** Set of groups to expand so that everything shallower than `level` is open. */
+  expandedForLevel(level: number): Set<string> {
+    const s = new Set<string>();
+    for (const [id, d] of this.depth) if (d < level && this.isGroup(id)) s.add(id);
+    return s;
+  }
+
+  isVisible(id: string, expanded: Set<string>): boolean {
+    return (this.ancestors.get(id) ?? []).every((a) => expanded.has(a));
+  }
+}
+
+export interface VisEdge {
+  id: string;
+  source: string;
+  target: string;
+  leafEdges: string[];
+  async: boolean;
+  maybe: boolean;
+}
+
+/** The edges visible at the current expansion, with the leaf edges each one stands for. */
+export function visibleEdges(tree: Tree, expanded: Set<string>): VisEdge[] {
+  const out = new Map<string, VisEdge>();
+  for (const e of tree.edges) {
+    const s = tree.rep(e.from, expanded);
+    const t = tree.rep(e.to, expanded);
+    if (s === t) continue;
+    const id = `${s}=>${t}`;
+    let v = out.get(id);
+    if (!v) {
+      v = { id, source: s, target: t, leafEdges: [], async: true, maybe: true };
+      out.set(id, v);
+    }
+    v.leafEdges.push(e.id);
+    if (e.sync !== false) v.async = false;
+    if (e.confidence !== 'maybe') v.maybe = false;
+  }
+  return [...out.values()];
+}
+
+export interface ViewNode {
+  rps: number;
+  latencyMs: number;
+  /** null = unbounded (runs on its caller's thread). */
+  util: number | null;
+  err: number;
+  down: boolean;
+  degraded: boolean;
+  unknown: boolean;
+  backlog: number;
+  capacity: number;
+}
+
+export interface ViewEdge {
+  rps: number;
+  latencyMs: number;
+  pFail: number;
+  pTimeout: number;
+  targetDown: boolean;
+}
+
+export function rollup(
+  tree: Tree,
+  expanded: Set<string>,
+  visEdges: VisEdge[],
+  snap: Snapshot,
+): { nodes: Record<string, ViewNode>; edges: Record<string, ViewEdge> } {
+  const edgeById = new Map(tree.edges.map((e) => [e.id, e]));
+  const edges: Record<string, ViewEdge> = {};
+  for (const v of visEdges) {
+    let rps = 0, lat = 0, pFail = 0, pTimeout = 0, targetDown = false;
+    for (const id of v.leafEdges) {
+      const m = snap.edges[id];
+      const le = edgeById.get(id)!;
+      if (le.from === CLIENT_ID) {
+        const entry = snap.entries.find((x) => x.target === le.to);
+        const tm = snap.nodes[le.to];
+        rps += entry?.rps ?? 0;
+        lat = Math.max(lat, tm?.latencyMs ?? 0);
+        pFail = Math.max(pFail, tm?.err ?? 0);
+        if (tm?.down) targetDown = true;
+        continue;
+      }
+      if (!m) continue;
+      rps += m.rps;
+      lat = Math.max(lat, m.latencyMs);
+      pFail = Math.max(pFail, m.pFail);
+      pTimeout = Math.max(pTimeout, m.pTimeout);
+      if (snap.nodes[le.to]?.down) targetDown = true;
+    }
+    edges[v.id] = { rps, latencyMs: lat, pFail, pTimeout, targetDown };
+  }
+
+  // Visible cards: any visible node that is a leaf or a collapsed group.
+  const nodes: Record<string, ViewNode> = {};
+  const incoming = new Map<string, number>();
+  for (const v of visEdges) incoming.set(v.target, (incoming.get(v.target) ?? 0) + (edges[v.id]?.rps ?? 0));
+
+  for (const [id] of tree.byId) {
+    if (!tree.isVisible(id, expanded)) continue;
+    if (tree.isGroup(id) && expanded.has(id)) continue;
+
+    if (id === CLIENT_ID) {
+      const rps = snap.entries.reduce((a, e) => a + e.rps, 0);
+      const ok = snap.entries.reduce((a, e) => a + e.rps * e.success, 0);
+      const lat = snap.entries.reduce((a, e) => a + e.rps * e.latencyMs, 0);
+      nodes[id] = {
+        rps, latencyMs: rps ? lat / rps : 0, util: null, err: rps ? 1 - ok / rps : 0,
+        down: false, degraded: false, unknown: false, backlog: 0, capacity: Infinity,
+      };
+      continue;
+    }
+
+    const leaves = tree.leavesUnder.get(id) ?? [id];
+    const leafSet = new Set(leaves);
+    // Leaves that receive traffic from outside this group: they define its latency/errors.
+    const boundary = new Set<string>();
+    for (const e of tree.edges) if (leafSet.has(e.to) && !leafSet.has(e.from)) boundary.add(e.to);
+
+    let lat = 0, err = 0, util: number | null = null, backlog = 0, capacity = Infinity;
+    let downCount = 0, degraded = false, unknown = false, wSum = 0;
+    for (const l of leaves) {
+      const m = snap.nodes[l];
+      if (!m) continue;
+      if (m.down) downCount++;
+      if (m.degraded) degraded = true;
+      if (m.unknown) unknown = true;
+      backlog += m.backlog;
+      if (Number.isFinite(m.capacity)) {
+        util = Math.max(util ?? 0, m.util);
+        capacity = Math.min(capacity, m.capacity);
+      }
+      if (boundary.has(l) || leaves.length === 1) {
+        // Weight by traffic so one failing endpoint doesn't hide a healthy busy one.
+        const w = Math.max(m.arrival, 1e-9);
+        wSum += w;
+        lat += w * m.latencyMs;
+        err += w * m.err;
+      }
+    }
+    if (wSum > 0) {
+      lat /= wSum;
+      err /= wSum;
+    }
+    nodes[id] = {
+      rps: incoming.get(id) ?? 0,
+      latencyMs: lat,
+      util,
+      err,
+      down: downCount > 0 && downCount === leaves.length,
+      degraded,
+      unknown,
+      backlog,
+      capacity,
+    };
+  }
+  return { nodes, edges };
+}
