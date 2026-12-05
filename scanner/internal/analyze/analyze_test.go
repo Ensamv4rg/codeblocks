@@ -527,6 +527,9 @@ func TestFactoryAndOptions(t *testing.T) {
 	if real.Alt == "" || real.Alt != fake.Alt {
 		t.Errorf("the two implementations should be alternatives of one call: %q %q", real.Alt, fake.Alt)
 	}
+	if fake.AltWhen != "Development" || real.AltWhen != "!Development" {
+		t.Errorf("environments: fake %q (want Development), real %q (want !Development)", fake.AltWhen, real.AltWhen)
+	}
 	if !real.AltDefault || fake.AltDefault {
 		t.Errorf("PayService (registered outside the development branch) should be the default, got real=%v fake=%v", real.AltDefault, fake.AltDefault)
 	}

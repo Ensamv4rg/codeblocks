@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { DEFAULT_PARAMS } from '../sim/engine';
 import type { SimCommand } from '../sim/protocol';
-import { rollup, Tree, visibleEdges, type ViewEdge, type ViewNode, type VisEdge } from '../model/tree';
+import { rollup, Tree, visibleEdges, type FocusScope, type ViewEdge, type ViewNode, type VisEdge } from '../model/tree';
 import { computeImpact, type Impact } from '../model/impact';
 import type {
   CodeGraph, EdgeOverride, NodeOverride, Scenario, SimParams, Snapshot,
@@ -41,7 +41,7 @@ interface AppState {
   expanded: Set<string>;
   /** Focus filter terms (path, service, module or "=id"). */
   focus: string[];
-  focusNeighbors: boolean;
+  focusScope: FocusScope;
   /** Leaves passing the focus filter, null = everything. */
   allowed: Set<string> | null;
   /** What a change to a data model would affect (null = not showing). */
@@ -69,7 +69,8 @@ interface AppState {
   loadGraph(graph: CodeGraph): void;
   toggleExpand(id: string): void;
   setLevel(level: number): void;
-  setFocus(terms: string[], neighbors?: boolean): void;
+  /** scope: a FocusScope, or true/false for with/without direct neighbours. */
+  setFocus(terms: string[], scope?: FocusScope | boolean): void;
   setImpact(model: string | null, fields?: string[]): void;
   setShowModels(v: boolean): void;
   /** Makes the code a model change touches fail, to see what breaks. */
@@ -78,6 +79,8 @@ interface AppState {
   setParams(p: Partial<SimParams>): void;
   setNodeOverride(id: string, ov: Partial<NodeOverride>): void;
   setEdgeOverride(id: string, ov: Partial<EdgeOverride>): void;
+  /** Several edge overrides in one update (switching an implementation everywhere). */
+  setEdgeOverrides(changes: Record<string, Partial<EdgeOverride>>): void;
   applyScenario(s: Scenario | null): void;
   resetSim(): void;
   setRunning(v: boolean): void;
@@ -134,7 +137,7 @@ export const useApp = create<AppState>((set, get) => {
     baseParams: DEFAULT_PARAMS,
     expanded: new Set(),
     focus: [],
-    focusNeighbors: true,
+    focusScope: 'neighbors',
     allowed: null,
     impact: null,
     showModels: false,
@@ -183,10 +186,10 @@ export const useApp = create<AppState>((set, get) => {
       set({ expanded, ...derive(tree, expanded, snapshot) });
     },
 
-    setFocus(terms, neighbors) {
+    setFocus(terms, scope) {
       const { tree, snapshot } = get();
-      const focusNeighbors = neighbors ?? get().focusNeighbors;
-      let allowed = tree.focusLeaves(terms.filter((t) => t !== IMPACT_TERM), focusNeighbors);
+      const focusScope: FocusScope = scope === undefined ? get().focusScope : scope === true ? 'neighbors' : scope === false ? 'match' : scope;
+      let allowed = tree.focusLeaves(terms.filter((t) => t !== IMPACT_TERM), focusScope);
       // "@impact": everything a model change affects.
       const impact = get().impact;
       if (terms.includes(IMPACT_TERM) && impact) {
@@ -199,7 +202,7 @@ export const useApp = create<AppState>((set, get) => {
         const direct = new Set(allowed);
         for (const leaf of direct) for (const a of tree.ancestors.get(leaf) ?? []) expanded.add(a);
       }
-      set({ focus: terms, focusNeighbors, allowed, expanded, ...derive(tree, expanded, snapshot, allowed) });
+      set({ focus: terms, focusScope, allowed, expanded, ...derive(tree, expanded, snapshot, allowed) });
     },
 
     setShowModels(showModels) {
@@ -261,6 +264,17 @@ export const useApp = create<AppState>((set, get) => {
       const merged = clean({ ...get().edgeOverrides[id], ...ov });
       const edgeOverrides = { ...get().edgeOverrides, [id]: merged };
       if (Object.keys(merged).length === 0) delete edgeOverrides[id];
+      set({ edgeOverrides, activeScenario: null });
+      pushOverrides();
+    },
+
+    setEdgeOverrides(changes) {
+      const edgeOverrides = { ...get().edgeOverrides };
+      for (const [id, ov] of Object.entries(changes)) {
+        const merged = clean({ ...edgeOverrides[id], ...ov });
+        if (Object.keys(merged).length === 0) delete edgeOverrides[id];
+        else edgeOverrides[id] = merged;
+      }
       set({ edgeOverrides, activeScenario: null });
       pushOverrides();
     },

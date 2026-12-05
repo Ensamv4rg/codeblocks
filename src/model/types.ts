@@ -91,6 +91,8 @@ export interface GraphEdge {
    */
   alt?: string;
   altDefault?: boolean;
+  /** The environment this alternative is registered for: "Development", "!Development" (all others), or unset. */
+  altWhen?: string;
   /** "maybe" = the scanner could not resolve the call target with certainty. */
   confidence?: 'certain' | 'maybe';
   note?: string;

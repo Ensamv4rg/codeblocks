@@ -646,6 +646,9 @@ func (b *builder) links(routes []*route) {
 							if t.alt != "" {
 								a.e.Alt = from + "#" + t.alt
 								a.e.AltDefault = a.e.AltDefault || t.preferred
+								if t.when != "" {
+									a.e.AltWhen = t.when
+								}
 							}
 						}
 						continue

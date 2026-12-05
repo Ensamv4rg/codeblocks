@@ -15,6 +15,9 @@ type registration struct {
 	always   bool // registered outside any condition
 	testOnly bool // only in a branch that looks like a test/dev setup
 	prodLike bool // in a branch, but not a test-looking one
+	// The environment it is registered for: "Development", "!Development" (every
+	// other one), "" (always or unknown).
+	when string
 }
 
 var (
@@ -81,6 +84,9 @@ func (p *project) registrationsOf(svc *discover.Service) map[string]map[string]r
 				iface, impl := t[loc[2]:loc[3]], t[loc[4]:loc[5]]
 				cond, inElse, conditional := enclosingCondition(t, loc[0])
 				r := m[iface][impl]
+				if conditional {
+					r.when = whenOf(cond, inElse)
+				}
 				switch {
 				case !conditional:
 					r.always = true
@@ -98,6 +104,56 @@ func (p *project) registrationsOf(svc *discover.Service) map[string]map[string]r
 	}
 	p.regs[svc] = m
 	return m
+}
+
+// when returns the environment class is registered for as iface ("" = always/unknown).
+func (p *project) when(svc *discover.Service, iface, class string) string {
+	if r, ok := p.registrationsOf(svc)[iface][class]; ok && r.when != "" {
+		return r.when
+	}
+	for _, c := range p.classes[svc][class] {
+		for _, d := range c.Decorators {
+			if m := profileRe.FindStringSubmatch(d); m != nil && m[1] != "" {
+				return m[1] // Spring @Profile("dev") / @Profile("!dev")
+			}
+		}
+	}
+	return ""
+}
+
+var (
+	envIsRe    = regexp.MustCompile(`IsEnvironment\(\s*"([^"]+)"`)
+	envNamedRe = regexp.MustCompile(`\bIs(Development|Production|Staging)\s*\(`)
+	envVarRe   = regexp.MustCompile(`(?:ASPNETCORE_ENVIRONMENT|DOTNET_ENVIRONMENT|NODE_ENV|APP_ENV|ENVIRONMENT|ENV|SPRING_PROFILES_ACTIVE)["'\]]*\s*(?:===?|!==?|\.equals\(|==)\s*["']([\w-]+)["']`)
+)
+
+// whenOf names the environment a branch runs in: "Development" for
+// if (env.IsDevelopment()) {here}, "!Development" for its else, and the
+// condition itself (useMocks / !useMocks) when it names no environment.
+func whenOf(cond string, inElse bool) string {
+	c := strings.TrimSpace(cond)
+	if c == "" {
+		return ""
+	}
+	neg := strings.HasPrefix(c, "!") || strings.Contains(c, "!=") || strings.Contains(c, "== false")
+	name := ""
+	if m := envIsRe.FindStringSubmatch(c); m != nil {
+		name = m[1]
+	} else if m := envNamedRe.FindStringSubmatch(c); m != nil {
+		name = m[1]
+	} else if m := envVarRe.FindStringSubmatch(c); m != nil {
+		name = m[1]
+	} else {
+		name = strings.TrimSpace(strings.TrimLeft(c, "!"))
+		neg = strings.HasPrefix(c, "!")
+		if len(name) > 40 {
+			name = name[:40] + "…"
+		}
+	}
+	if neg != inElse {
+		return "!" + name
+	}
+	return name
 }
 
 // testBranch: the branch only runs in a test/dev setup. if (IsDevelopment()) {here},
