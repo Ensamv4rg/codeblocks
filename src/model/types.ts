@@ -85,6 +85,12 @@ export interface GraphEdge {
   fallback?: boolean;
   /** A circuit breaker guards the call (found in the code). */
   breaker?: boolean;
+  /**
+   * Alternatives: of the edges sharing this id only one runs (a call through an
+   * interface with several implementations). altDefault marks the one assumed.
+   */
+  alt?: string;
+  altDefault?: boolean;
   /** "maybe" = the scanner could not resolve the call target with certainty. */
   confidence?: 'certain' | 'maybe';
   note?: string;
@@ -110,6 +116,8 @@ export interface EdgeOverride {
   extraMs?: number;
   fallback?: boolean;
   breaker?: boolean;
+  /** Whether this alternative runs (default: the one the scanner picked). */
+  active?: boolean;
 }
 
 export interface SimParams {
@@ -200,6 +208,8 @@ export interface EdgeMetrics {
   /** Share of the caller's pool still connected to a process that restarted (0..1). */
   stale?: number;
   breaker?: BreakerState;
+  /** An alternative implementation that is switched off: no traffic. */
+  inactive?: boolean;
 }
 
 export type BreakerState = 'closed' | 'open' | 'half-open';

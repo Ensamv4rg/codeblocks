@@ -52,7 +52,8 @@ export const FlowEdge = memo(function FlowEdge(props: EdgeProps) {
   // Quantize so animations only restart when the bucket changes.
   const dur = Math.round(Math.min(7, Math.max(0.7, 0.6 + Math.log10(lat + 1) * 1.1)) * 4) / 4;
   const count = rps <= 0.01 ? 0 : Math.min(maxParticles, Math.max(1, Math.round(Math.log10(rps + 1) * 2.2)));
-  const dash = vis?.async ? '7 5' : vis?.maybe ? '2 5' : undefined;
+  const inactive = !!m?.inactive;
+  const dash = inactive ? '1 6' : vis?.async ? '7 5' : vis?.maybe ? '2 5' : undefined;
 
   const fancy = fx !== 'off';
   const failing = status === 'bad' || status === 'down';
@@ -107,12 +108,12 @@ export const FlowEdge = memo(function FlowEdge(props: EdgeProps) {
       <BaseEdge
         id={id}
         path={path}
-        className={`${fancy ? `edge-base s-${status}` : ''} ${onImpactPath ? 'edge-impact' : ''}`}
+        className={`${fancy ? `edge-base s-${status}` : ''} ${onImpactPath ? 'edge-impact' : ''} ${inactive ? 'edge-inactive' : ''}`}
         style={{
           stroke: color,
           strokeWidth: selected ? width + 1.5 : width,
           strokeDasharray: dash,
-          opacity: fancy ? undefined : vis?.maybe ? 0.6 : 0.85,
+          opacity: inactive ? 0.3 : fancy ? undefined : vis?.maybe ? 0.6 : 0.85,
         }}
         interactionWidth={18}
       />

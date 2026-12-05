@@ -88,6 +88,10 @@ type Edge struct {
 	// A circuit breaker guards the call (Polly, resilience4j, opossum, pybreaker, Hystrix).
 	Breaker    bool   `json:"breaker,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
+	// Alternatives: of the links sharing Alt, only one runs (calls through an
+	// interface with several implementations). AltDefault marks the one assumed.
+	Alt        string `json:"alt,omitempty"`
+	AltDefault bool   `json:"altDefault,omitempty"`
 	Note       string `json:"note,omitempty"`
 }
 

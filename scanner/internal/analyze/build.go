@@ -642,7 +642,11 @@ func (b *builder) links(routes []*route) {
 								b.edge(q, b.fnID[t.fn], "queue", nil, false, "").e.Sync = boolPtr(false)
 								continue
 							}
-							b.edge(from, b.fnID[t.fn], "call", c, t.maybe, note)
+							a := b.edge(from, b.fnID[t.fn], "call", c, t.maybe, note)
+							if t.alt != "" {
+								a.e.Alt = from + "#" + t.alt
+								a.e.AltDefault = a.e.AltDefault || t.preferred
+							}
 						}
 						continue
 					}
@@ -856,6 +860,26 @@ func (b *builder) finishEdges() {
 		}
 		b.g.Edges = append(b.g.Edges, e)
 		b.stats.Edges++
+	}
+	// An alternative needs company: a group left with one link is just a call.
+	size := map[string]int{}
+	hasDefault := map[string]bool{}
+	for _, e := range b.g.Edges {
+		if e.Alt != "" {
+			size[e.Alt]++
+			hasDefault[e.Alt] = hasDefault[e.Alt] || e.AltDefault
+		}
+	}
+	for _, e := range b.g.Edges {
+		if e.Alt != "" && size[e.Alt] < 2 {
+			e.Alt, e.AltDefault = "", false
+		}
+	}
+	// The default may have been dropped (e.g. a cycle): then the first one runs.
+	for _, e := range b.g.Edges {
+		if e.Alt != "" && !hasDefault[e.Alt] {
+			e.AltDefault, hasDefault[e.Alt] = true, true
+		}
 	}
 }
 

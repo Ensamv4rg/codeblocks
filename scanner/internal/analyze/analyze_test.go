@@ -518,4 +518,36 @@ func TestFactoryAndOptions(t *testing.T) {
 	if e := findEdge(g, "CheckoutController.Pay", "ext:cloudinary"); e == nil {
 		t.Errorf("_cloudinary.UploadAsync should link to Cloudinary")
 	}
+	// Through the interface: both implementations, as alternatives; the one
+	// registered outside the IsDevelopment() branch runs by default.
+	real, fake := findEdge(g, "RefundController.Refund", "PayService.Charge"), findEdge(g, "RefundController.Refund", "FakePayService.Charge")
+	if real == nil || fake == nil {
+		t.Fatalf("a call through IPayments should link to both implementations")
+	}
+	if real.Alt == "" || real.Alt != fake.Alt {
+		t.Errorf("the two implementations should be alternatives of one call: %q %q", real.Alt, fake.Alt)
+	}
+	if !real.AltDefault || fake.AltDefault {
+		t.Errorf("PayService (registered outside the development branch) should be the default, got real=%v fake=%v", real.AltDefault, fake.AltDefault)
+	}
+}
+
+func TestEnclosingCondition(t *testing.T) {
+	for _, c := range []struct {
+		src            string
+		test, prod, on bool
+	}{
+		{`void A() { s.AddScoped<I, X>(); }`, false, false, false},
+		{`if (env.IsDevelopment()) { s.AddScoped<I, X>(); }`, true, false, true},
+		{`if (env.IsDevelopment()) { s.AddScoped<I, Y>(); } else { s.AddScoped<I, X>(); }`, false, true, true},
+		{`if (!useMocks) { s.AddScoped<I, X>(); }`, false, true, true},
+		{`if (opts.Enabled) s.AddScoped<I, X>();`, false, true, true},
+	} {
+		at := strings.LastIndex(c.src, "s.AddScoped")
+		cond, inElse, on := enclosingCondition(c.src, at)
+		test := testBranch(cond, inElse)
+		if on != c.on || test != c.test || (on && !test) != c.prod {
+			t.Errorf("%s: conditional=%v test=%v (cond %q, else %v)", c.src, on, test, cond, inElse)
+		}
+	}
 }

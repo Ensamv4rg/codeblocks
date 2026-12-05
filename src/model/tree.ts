@@ -171,6 +171,8 @@ export interface ViewEdge {
   pFail: number;
   pTimeout: number;
   targetDown: boolean;
+  /** Every call it stands for is a switched-off alternative. */
+  inactive: boolean;
 }
 
 const edgeIndex = new WeakMap<Tree, Map<string, NEdge>>();
@@ -190,7 +192,7 @@ export function rollup(
   const entryByTarget = new Map(snap.entries.map((x) => [x.target, x]));
   const edges: Record<string, ViewEdge> = {};
   for (const v of visEdges) {
-    let rps = 0, lat = 0, pFail = 0, pTimeout = 0, targetDown = false;
+    let rps = 0, lat = 0, pFail = 0, pTimeout = 0, targetDown = false, live = 0, off = 0;
     for (const id of v.leafEdges) {
       const m = snap.edges[id];
       const le = edgeById.get(id)!;
@@ -204,13 +206,18 @@ export function rollup(
         continue;
       }
       if (!m) continue;
+      if (m.inactive) {
+        off++;
+        continue;
+      }
+      live++;
       rps += m.rps;
       lat = Math.max(lat, m.latencyMs);
       pFail = Math.max(pFail, m.pFail);
       pTimeout = Math.max(pTimeout, m.pTimeout);
       if (snap.nodes[le.to]?.down) targetDown = true;
     }
-    edges[v.id] = { rps, latencyMs: lat, pFail, pTimeout, targetDown };
+    edges[v.id] = { rps, latencyMs: lat, pFail, pTimeout, targetDown, inactive: off > 0 && live === 0 };
   }
 
   // Visible cards: any visible node that is a leaf or a collapsed group.

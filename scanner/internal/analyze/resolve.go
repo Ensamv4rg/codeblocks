@@ -30,6 +30,7 @@ type project struct {
 	callers    map[*ir.Func][]callSite
 	constructs map[*discover.Service]map[string][]construct
 	sections   map[*discover.Service]map[string]string // options class -> config section
+	regs       map[*discover.Service]map[string]map[string]registration
 }
 
 type callSite struct {
@@ -95,6 +96,10 @@ type target struct {
 	fn    *ir.Func
 	maybe bool
 	note  string
+	// Alternatives: only one of the targets sharing alt runs (dispatch through an
+	// interface, a guess by name). preferred marks the one assumed by default.
+	alt       string
+	preferred bool
 }
 
 // Method names too common to guess a target from the name alone.
@@ -131,7 +136,7 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 		if fns := p.svcFns[svc][c.Name]; len(fns) == 1 {
 			return certain(fns), ""
 		} else if len(fns) > 1 && len(fns) <= 3 {
-			return maybe(fns, "several functions with this name"), ""
+			return p.alternatives(svc, "", c.Name, fns, "several functions with this name"), ""
 		}
 		return nil, ""
 	}
@@ -201,11 +206,11 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 	// Unknown receiver: guess from the method name if it is distinctive. A
 	// capitalised receiver we don't know is a library class (UIApplication.Main).
 	// A longer chain (_hub.Clients.All) is almost always a library object.
-	if root == "self" || root == "this" || genericNames[c.Name] || len(c.Name) < 4 || startsUpper(root) || root == "super()" || len(parts) > 2 {
+	if root == "self" || root == "this" || genericNames[c.Name] || genericNames[lowerFirst(c.Name)] || len(c.Name) < 4 || startsUpper(root) || root == "super()" || len(parts) > 2 {
 		return nil, ""
 	}
 	if fns := p.byName[svc][c.Name]; len(fns) >= 1 && len(fns) <= 3 {
-		return maybe(fns, "receiver type unknown; matched by method name"), ""
+		return p.alternatives(svc, "", c.Name, fns, "receiver type unknown; matched by method name"), ""
 	}
 	return nil, ""
 }
@@ -285,6 +290,7 @@ func (p *project) resolveOnResult(f *ir.Func, inner, c *ir.Call) ([]target, stri
 	seen := map[*ir.Func]bool{}
 	recvType := ""
 	uncertain := false
+	var alts []*ir.Func
 	for _, pr := range producers {
 		types := p.returnTypes(pr.fn)
 		if len(types) > 1 {
@@ -306,7 +312,15 @@ func (p *project) resolveOnResult(f *ir.Func, inner, c *ir.Call) ([]target, stri
 					}
 				}
 				out = append(out, t)
+				alts = append(alts, t.fn)
 			}
+		}
+	}
+	if len(out) > 1 && out[0].alt == "" {
+		// Resolve(p) returns one of several services: each is an alternative.
+		grouped := p.alternatives(svc, inner.Name+"()", c.Name, alts, "")
+		for i := range out {
+			out[i].alt, out[i].preferred = grouped[i].alt, grouped[i].preferred
 		}
 	}
 	return out, recvType
@@ -347,6 +361,27 @@ func (p *project) returnTypes(fn *ir.Func) []string {
 	return out
 }
 
+// alternatives marks fns as "one of these runs": maybe targets sharing a group,
+// with the most likely one preferred (see preference).
+func (p *project) alternatives(svc *discover.Service, iface, name string, fns []*ir.Func, note string) []target {
+	out := maybe(fns, note)
+	if len(fns) < 2 {
+		return out // a single candidate has no alternatives
+	}
+	group := iface + "." + name
+	best, bestScore := 0, -1<<30
+	for i, f := range fns {
+		if s := p.preference(svc, iface, f.Class); s > bestScore {
+			best, bestScore = i, s
+		}
+	}
+	for i := range out {
+		out[i].alt = group
+		out[i].preferred = i == best
+	}
+	return out
+}
+
 // pick chooses among overloads the one whose parameter count fits the call
 // (optional parameters make this approximate), falling back to the first.
 func pick(fns []*ir.Func, argc int) *ir.Func {
@@ -361,6 +396,13 @@ func pick(fns []*ir.Func, argc int) *ir.Func {
 		}
 	}
 	return fns[0]
+}
+
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
 }
 
 func startsUpper(s string) bool { return s != "" && s[0] >= 'A' && s[0] <= 'Z' }
@@ -423,7 +465,7 @@ func (p *project) dispatch(svc *discover.Service, typ, name string, argc int) []
 	case len(fns) == 1:
 		return certain(fns)
 	case len(fns) > 1:
-		return maybe(fns, "dynamic dispatch on "+typ+": one of "+itoa(len(fns))+" implementations")
+		return p.alternatives(svc, typ, name, fns, "dynamic dispatch on "+typ+": one of "+itoa(len(fns))+" implementations")
 	}
 	return nil
 }

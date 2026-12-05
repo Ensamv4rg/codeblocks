@@ -22,3 +22,16 @@ public class CheckoutController : ControllerBase
         return Ok(receipt);
     }
 }
+
+[ApiController]
+[Route("api/refunds")]
+public class RefundController : ControllerBase
+{
+    private readonly IPayments _payments;
+
+    public RefundController(IPayments payments) => _payments = payments;
+
+    [HttpPost]
+    public async Task<IActionResult> Refund(decimal amount, CancellationToken token) =>
+        Ok(await _payments.Charge(-amount, token));
+}

@@ -39,6 +39,11 @@ public class PayService : IPayments
     }
 }
 
+public class FakePayService : IPayments
+{
+    public Task<string> Charge(decimal amount, CancellationToken token) => Task.FromResult("fake-receipt");
+}
+
 public class PaymentsFactory
 {
     private readonly IServiceProvider _services;
