@@ -260,6 +260,14 @@ func (w *walker) visitClass(n *ts.Node, c ctx, iface bool) {
 		if w.sp.heritage[ch.Kind()] {
 			cl.Bases = append(cl.Bases, w.typeNames(ch)...)
 		}
+		// C# primary constructor: class Jobs(IOrderService orders) - its parameters are fields.
+		if ch.Kind() == "parameter_list" && w.f.Lang == lang.CSharp {
+			for _, p := range named(ch) {
+				if name, typ := w.declName(p), normType(w.text(p.ChildByFieldName("type"))); name != "" && typ != "" {
+					cl.Fields[name] = typ
+				}
+			}
+		}
 	}
 	w.f.Classes = append(w.f.Classes, cl)
 	w.children(body, ctx{class: cl, mult: ir.O1})

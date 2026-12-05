@@ -535,6 +535,21 @@ func TestFactoryAndOptions(t *testing.T) {
 	}
 }
 
+func TestReceiverTypes(t *testing.T) {
+	g := scan(t, "../../testdata/factory")
+	for _, from := range []string{"ChargeJobs.Run", "Notifier.Notify"} {
+		e := findEdge(g, from, "PayService.Charge")
+		if e == nil || e.Alt == "" || !e.AltDefault {
+			t.Errorf("%s: the call through IPayments should reach PayService.Charge as the default alternative, got %+v", from, e)
+		}
+	}
+	for _, e := range g.Edges {
+		if strings.HasSuffix(e.To, "RefundController.Refund") && !strings.HasPrefix(e.From, "__") {
+			t.Errorf("a controller action is never called by other code: %s -> %s", e.From, e.To)
+		}
+	}
+}
+
 func TestEnclosingCondition(t *testing.T) {
 	for _, c := range []struct {
 		src            string

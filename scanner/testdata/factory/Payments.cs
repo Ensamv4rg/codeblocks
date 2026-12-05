@@ -44,6 +44,32 @@ public class FakePayService : IPayments
     public Task<string> Charge(decimal amount, CancellationToken token) => Task.FromResult("fake-receipt");
 }
 
+// Primary constructor: its parameters are fields.
+public class ChargeJobs(IPayments payments)
+{
+    public Task<string> Run(decimal amount) => payments.Charge(amount, CancellationToken.None);
+}
+
+public class Notifier
+{
+    private readonly IServiceProvider _sp;
+
+    public Notifier(IServiceProvider sp) => _sp = sp;
+
+    private IPayments Provider() => _sp.GetRequiredService<IPayments>();
+
+    public async Task<string> Notify(decimal amount)
+    {
+        // A local typed by what the call returns.
+        var payments = Provider();
+        return await payments.Charge(amount, CancellationToken.None);
+    }
+
+    public async Task<string> Pay(object client, decimal amount) =>
+        // Unknown receiver: matched by name, but never to a controller action.
+        await ((dynamic)client).Refund(amount, CancellationToken.None);
+}
+
 public class PaymentsFactory
 {
     private readonly IServiceProvider _services;

@@ -31,6 +31,7 @@ type project struct {
 	constructs map[*discover.Service]map[string][]construct
 	sections   map[*discover.Service]map[string]string // options class -> config section
 	regs       map[*discover.Service]map[string]map[string]registration
+	typing     map[typingKey]bool // locals being typed (guards against cycles)
 }
 
 type callSite struct {
@@ -137,7 +138,10 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 		if fns := p.svcFns[svc][c.Name]; len(fns) == 1 {
 			return certain(fns), ""
 		} else if len(fns) > 1 && len(fns) <= 3 {
-			return p.alternatives(svc, "", c.Name, fns, "several functions with this name"), ""
+			if fns = guessable(fns); len(fns) > 0 {
+				return p.alternatives(svc, "", c.Name, fns, "several functions with this name"), ""
+			}
+			return nil, ""
 		}
 		return nil, ""
 	}
@@ -154,11 +158,20 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 			return t
 		}
 		if cls != nil {
-			if t := cls.Fields[name]; t != "" {
-				return t
+			// Every part of a partial class: a field may be declared in another file.
+			for _, part := range p.classes[svc][cls.Name] {
+				if t := part.Fields[name]; t != "" {
+					return t
+				}
 			}
 		}
-		return file.Vars[name]
+		if t := file.Vars[name]; t != "" {
+			return t
+		}
+		if v, ok := f.Consts[name]; ok {
+			return p.typeOfAssigned(f, name, v) // var sms = GetSMSProvider(x) / sp.GetRequiredService<IX>()
+		}
+		return ""
 	}
 
 	switch {
@@ -210,7 +223,7 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 	if root == "self" || root == "this" || genericNames[c.Name] || genericNames[lowerFirst(c.Name)] || len(c.Name) < 4 || startsUpper(root) || root == "super()" || len(parts) > 2 {
 		return nil, ""
 	}
-	if fns := p.byName[svc][c.Name]; len(fns) >= 1 && len(fns) <= 3 {
+	if fns := guessable(p.byName[svc][c.Name]); len(fns) >= 1 && len(fns) <= 3 {
 		return p.alternatives(svc, "", c.Name, fns, "receiver type unknown; matched by method name"), ""
 	}
 	return nil, ""
@@ -360,6 +373,74 @@ func (p *project) returnTypes(fn *ir.Func) []string {
 		add(fn.RetType)
 	}
 	return out
+}
+
+// typeOfAssigned is the type of a local from the value assigned to it: a
+// service-locator lookup, a construction, or what the called method returns.
+func (p *project) typeOfAssigned(f *ir.Func, name, v string) string {
+	key := typingKey{f, name}
+	if p.typing[key] {
+		return "" // x = x.Next(): no type from itself
+	}
+	if p.typing == nil {
+		p.typing = map[typingKey]bool{}
+	}
+	p.typing[key] = true
+	defer delete(p.typing, key)
+
+	svc := p.svcOf[f.File]
+	known := func(t string) bool { return t != "" && (len(p.classes[svc][t]) > 0 || len(p.impls[svc][t]) > 0) }
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "await "))
+	if m := locatorRe.FindStringSubmatch(v); m != nil {
+		for _, t := range m[1:] {
+			if known(t) {
+				return t
+			}
+		}
+	}
+	if t := p.typeOfValue(f, v); known(t) {
+		return t
+	}
+	if inner, ok := innerCall(v); ok {
+		producers, _ := p.resolve(f, inner)
+		for _, pr := range producers {
+			if types := p.returnTypes(pr.fn); len(types) > 0 {
+				return types[0]
+			}
+		}
+	}
+	return ""
+}
+
+type typingKey struct {
+	f    *ir.Func
+	name string
+}
+
+var handlerDecRe = regexp.MustCompile(`(?i)^@?\[?\s*(?:Http(?:Get|Post|Put|Delete|Patch)|(?:Get|Post|Put|Delete|Patch|Request)Mapping|(?:app|router|api|bp|blueprint)\.(?:get|post|put|delete|patch|route))\b`)
+
+// guessable drops request handlers: an HTTP route is called by clients, never by
+// other code, so a call matched by name doesn't go to one.
+func guessable(fns []*ir.Func) []*ir.Func {
+	var out []*ir.Func
+	for _, f := range fns {
+		if !isHandler(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func isHandler(f *ir.Func) bool {
+	if f.RouteMethod != "" || strings.HasSuffix(f.Class, "Controller") {
+		return true
+	}
+	for _, d := range f.Decorators {
+		if handlerDecRe.MatchString(strings.TrimSpace(d)) {
+			return true
+		}
+	}
+	return false
 }
 
 // alternatives marks fns as "one of these runs": maybe targets sharing a group,
