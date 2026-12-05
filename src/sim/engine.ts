@@ -15,7 +15,7 @@
 import { normalizeEdges, type NEdge } from '../model/graph';
 import { opsFor } from '../model/complexity';
 import type {
-  CodeGraph, EdgeMetrics, EdgeOverride, GraphEdge, GraphNode, SimEvent, IoClass, NodeKind, NodeMetrics,
+  BreakerState, CodeGraph, EdgeMetrics, EdgeOverride, GraphEdge, GraphNode, SimEvent, IoClass, NodeKind, NodeMetrics,
   NodeOverride, SimParams, Snapshot,
 } from '../model/types';
 
@@ -45,12 +45,47 @@ const QUEUE_PER_SLOT = 50;
 export const DEFAULT_PARAMS: SimParams = {
   rpsMultiplier: 1, n: 200, opNs: 20, speed: 1,
   retryAfterOutage: 0.3, warmupSec: 15, coldCapacity: 0.3,
+  userRetry: 0.5, stalePools: 1, breakerAll: false, breakerCooldownSec: 10,
 };
 
 /** How long pent-up requests take to come back after a restart (time constant, seconds). */
 const HERD_RELEASE_SEC = 2;
 /** Overloaded this long after a restart = stuck (retries keep it saturated). */
 const STUCK_AFTER_SEC = 60;
+/** Users and client apps try again after about this long (time constant, seconds). */
+const USER_RETRY_SEC = 3;
+/** A call on a dead connection with no timeout hangs about this long (driver/socket defaults). */
+const STALE_HANG_MS = 20_000;
+/** Pools drop idle connections after about this long (time constant, seconds). */
+const POOL_IDLE_SEC = 120;
+/** Largest connection pool a caller keeps to one dependency. */
+const MAX_POOL = 64;
+/** Link kinds that keep connections open (in-process calls don't). */
+const POOLED = new Set(['http', 'grpc', 'db', 'cache', 'queue']);
+/** A breaker opens when more than this share of calls fails for BREAKER_WINDOW_SEC. */
+const BREAKER_TRIP = 0.5;
+const BREAKER_WINDOW_SEC = 5;
+/** Share of calls a half-open breaker lets through, and how long it watches them. */
+const PROBE_SHARE = 0.1;
+const PROBE_SEC = 2;
+/** What a call refused by an open breaker costs. */
+const FAST_FAIL_MS = 0.05;
+
+interface Stale {
+  n: number; // connections opened before the target restarted
+  pool: number;
+  target: string; // the outage that caused it
+}
+
+interface Breaker {
+  state: BreakerState;
+  badFor: number;
+  since: number;
+  probeFor: number;
+  probeFail: number;
+  trips: number;
+  opened: number;
+}
 
 interface Life {
   deferred: number; // requests waiting to come back
@@ -67,6 +102,7 @@ interface Outage {
   deferredAtRestore: number;
   peakRatio: number; // max arrival / capacity across its leaves since the restore
   herdReported: boolean;
+  stuckReported: boolean;
   done: boolean;
 }
 
@@ -102,6 +138,12 @@ export class Simulator {
   private names = new Map<string, string>();
   private leavesUnder = new Map<string, string[]>();
   private steps = new Map<string, Map<string, { after: string[]; group?: string }>>();
+  private into = new Map<string, NEdge[]>();
+  private byId: Map<string, GraphNode>;
+  private edgeById: Map<string, NEdge>;
+  private userRetries = new Map<string, number>(); // failed requests users will send again
+  private stale = new Map<string, Stale>(); // edge id -> pool still on the old process
+  private breakers = new Map<string, Breaker>();
 
   params: SimParams;
   nodeOv: Record<string, NodeOverride> = {};
@@ -115,8 +157,12 @@ export class Simulator {
     for (const e of this.edges) {
       if (!this.out.has(e.from)) this.out.set(e.from, []);
       this.out.get(e.from)!.push(e);
+      if (!this.into.has(e.to)) this.into.set(e.to, []);
+      this.into.get(e.to)!.push(e);
     }
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    this.byId = byId;
+    this.edgeById = new Map(this.edges.map((e) => [e.id, e]));
     for (const n of graph.nodes) {
       const chain: string[] = [];
       let p = n.parent;
@@ -151,6 +197,9 @@ export class Simulator {
     this.life.clear();
     this.events = [];
     this.outages.clear();
+    this.userRetries.clear();
+    this.stale.clear();
+    this.breakers.clear();
     // Whatever is down now has been down since the start.
     for (const [id, ov] of Object.entries(this.nodeOv)) if (ov.killed) this.startOutage(id);
   }
@@ -183,7 +232,7 @@ export class Simulator {
     const name = this.names.get(id) ?? id;
     this.outages.set(id, {
       id, name, leaves: this.leavesUnder.get(id) ?? [id], downAt: this.t, restoredAt: null,
-      deferredAtRestore: 0, peakRatio: 0, herdReported: false, done: false,
+      deferredAtRestore: 0, peakRatio: 0, herdReported: false, stuckReported: false, done: false,
     });
     this.emit('down', id, `${name} went down`);
   }
@@ -208,6 +257,91 @@ export class Simulator {
       id,
       `${name} restarted${outageFor}` + (deferred >= 1 ? `; ${Math.round(deferred).toLocaleString()} pent-up requests are coming back` : ''),
     );
+    // Its own pools are new; its callers' pools still hold connections to the old process,
+    // and each one fails (or hangs until a timeout) the first time it is used.
+    const inside = new Set(o?.leaves ?? this.leavesUnder.get(id) ?? [id]);
+    for (const leaf of inside) for (const e of this.out.get(leaf) ?? []) this.stale.delete(e.id);
+    if (this.params.stalePools <= 0) return;
+    let conns = 0;
+    let callers = 0;
+    for (const leaf of inside) {
+      for (const e of this.into.get(leaf) ?? []) {
+        if (inside.has(e.from) || !POOLED.has(e.kind) || e.sync === false || this.isDown(e.from)) continue;
+        const pool = this.poolOf(e.from);
+        const n = pool * this.params.stalePools;
+        this.stale.set(e.id, { n, pool, target: id });
+        conns += n;
+        callers++;
+      }
+    }
+    if (conns >= 1) {
+      this.emit('stale', id, `${callers} caller${callers === 1 ? '' : 's'} of ${name} still hold ~${Math.round(conns)} connections to the old process: each fails on first use, and hangs until the timeout where there is none`);
+    }
+  }
+
+  private poolOf(id: string): number {
+    const node = this.byId.get(id);
+    const conc = this.nodeOv[id]?.concurrency ?? node?.concurrency ?? (node ? DEFAULT_CONCURRENCY[node.kind] : undefined);
+    return Math.max(1, Math.min(MAX_POOL, conc ?? 10));
+  }
+
+  private breakerOn(e: NEdge): boolean {
+    if (!POOLED.has(e.kind)) return false; // breakers guard network calls, not in-process ones
+    return this.edgeOv[e.id]?.breaker ?? (!!e.breaker || this.params.breakerAll);
+  }
+
+  private edgeName(e: NEdge): string {
+    return `${this.names.get(e.from) ?? e.from} → ${this.names.get(e.to) ?? e.to}`;
+  }
+
+  /**
+   * Moves a breaker through closed → open → half-open → closed. pFail is the share of
+   * calls that fail on the link as it is now (retries included).
+   */
+  private stepBreaker(e: NEdge, pFail: number, dt: number): Breaker {
+    let b = this.breakers.get(e.id);
+    if (!b) {
+      b = { state: 'closed', badFor: 0, since: this.t, probeFor: 0, probeFail: 0, trips: 0, opened: this.t };
+      this.breakers.set(e.id, b);
+    }
+    if (b.state === 'closed') {
+      b.badFor = pFail > BREAKER_TRIP ? b.badFor + dt : 0;
+      if (b.badFor >= BREAKER_WINDOW_SEC) {
+        b.state = 'open';
+        b.since = this.t;
+        b.opened = this.t;
+        b.trips++;
+        if (b.trips === 1) {
+          this.emit('breaker-open', e.to, `Circuit breaker on ${this.edgeName(e)} opened: ${Math.round(pFail * 100)}% of calls were failing`);
+        }
+      }
+    } else if (b.state === 'open') {
+      if (this.t - b.since >= this.params.breakerCooldownSec) {
+        b.state = 'half-open';
+        b.probeFor = 0;
+        b.probeFail = 0;
+      }
+    } else {
+      b.probeFor += dt;
+      b.probeFail = b.probeFail === 0 ? pFail : b.probeFail * 0.7 + pFail * 0.3;
+      if (b.probeFor >= PROBE_SEC) {
+        if (b.probeFail > BREAKER_TRIP) {
+          b.state = 'open';
+          b.since = this.t;
+          b.trips++;
+          if (b.trips === 4) {
+            this.emit('breaker-open', e.to, `Circuit breaker on ${this.edgeName(e)} is still failing its probes (opened ${b.trips} times)`);
+          }
+        } else {
+          b.state = 'closed';
+          b.badFor = 0;
+          this.emit('breaker-closed', e.to, `Circuit breaker on ${this.edgeName(e)} closed again after ${fmtSec(this.t - b.opened)}` +
+            (b.trips > 1 ? ` (it reopened ${b.trips === 2 ? 'once' : `${b.trips - 1} times`})` : ''));
+          b.trips = 0;
+        }
+      }
+    }
+    return b;
   }
 
   /** Watches restarted nodes for a thundering herd, recovery, or a stuck overload. */
@@ -231,14 +365,27 @@ export class Simulator {
         this.emit('herd', o.id, `Thundering herd on ${o.name}: load reached ${worst.toFixed(1)}× its capacity while warming up` +
           (o.deferredAtRestore >= 1 ? ` (${Math.round(o.deferredAtRestore).toLocaleString()} retried requests at once)` : ''));
       }
+      // Callers whose links into it still fail (stale pools, open breakers).
+      let linkFail = 0;
+      let staleConns = 0;
+      for (const leaf of o.leaves) {
+        for (const e of this.into.get(leaf) ?? []) {
+          linkFail = Math.max(linkFail, this.edgeM[e.id]?.pFail ?? 0);
+          staleConns += this.stale.get(e.id)?.n ?? 0;
+        }
+      }
       const warm = since >= p.warmupSec;
-      if (warm && worst < 0.9 && backlog < 1 && err < 0.01 && deferred < 1) {
+      if (warm && worst < 0.9 && backlog < 1 && err < 0.01 && deferred < 1 && linkFail < 0.01 && staleConns < 1) {
         o.done = true;
         this.emit('recovered', o.id, `${o.name} recovered ${fmtSec(since)} after restarting` +
           (o.peakRatio > 1 ? ` (peak load ${o.peakRatio.toFixed(1)}× capacity)` : ''));
-      } else if (since > Math.max(STUCK_AFTER_SEC, p.warmupSec * 3)) {
-        o.done = true;
-        this.emit('stuck', o.id, `${o.name} is still overloaded ${fmtSec(since)} after restarting: retries and timeouts keep it saturated (a metastable failure). Reduce traffic, retries or timeouts to let it drain.`);
+      } else if (!o.stuckReported && since > Math.max(STUCK_AFTER_SEC, p.warmupSec * 3)) {
+        o.stuckReported = true; // keep watching: it may still recover
+        this.emit('stuck', o.id, worst >= 0.9 || backlog >= 1
+          ? `${o.name} is still overloaded ${fmtSec(since)} after restarting: retries and timeouts keep it saturated (a metastable failure). Reduce traffic, retries or timeouts to let it drain.`
+          : `${o.name} is back, but ${fmtSec(since)} after restarting calls to it still fail (${Math.round(linkFail * 100)}% on the worst link)` +
+            (staleConns >= 1 ? `: ~${Math.round(staleConns)} stale connections are left in callers' pools` : '') +
+            '. Retries keep hitting the damaged links; open breakers or idle pools drain them slowly.');
       }
     }
   }
@@ -265,6 +412,17 @@ export class Simulator {
 
     const N: Record<string, NodeMetrics> = {};
     const E: Record<string, EdgeMetrics> = {};
+
+    // Users and client apps try failed requests again.
+    const retryIn: Record<string, number> = {};
+    for (const [id, pending] of this.userRetries) {
+      const release = pending * Math.min(1, dt / USER_RETRY_SEC);
+      const left = pending - release;
+      if (left < 0.01) this.userRetries.delete(id);
+      else this.userRetries.set(id, left);
+      retryIn[id] = release / dt;
+      arr[id] = (arr[id] ?? 0) + release / dt;
+    }
 
     // Pent-up requests come back after a restart.
     for (const [id, l] of this.life) {
@@ -300,7 +458,8 @@ export class Simulator {
       let degraded = false;
       const calls: {
         e: NEdge; calls: number; callLat: number; pTimeout: number; attempts: number;
-        pFinal: number; perAttempt: number; sync: boolean; fallback: boolean; childErr: number;
+        pFinal: number; lat: number; sync: boolean; fallback: boolean; childErr: number;
+        pStale: number; state?: BreakerState;
       }[] = [];
       for (const e of this.out.get(id) ?? []) {
         const child = P[e.to];
@@ -310,7 +469,11 @@ export class Simulator {
         const timeout = eo.timeoutMs ?? e.timeoutMs ?? 0;
         // Assume roughly exponential latency: P(call takes longer than the timeout).
         const pTimeout = timeout > 0 ? Math.exp(-timeout / Math.max(callLat, 1e-6)) : 0;
-        const pFailAttempt = 1 - (1 - (child?.err ?? 0)) * (1 - pTimeout);
+        // A connection left over from before the target restarted fails when used,
+        // after hanging until the timeout (or the socket's own limit).
+        const st = this.stale.get(e.id);
+        const pStale = st && !child?.down ? Math.min(1, st.n / st.pool) : 0;
+        const pFailAttempt = 1 - (1 - (child?.err ?? 0)) * (1 - pTimeout) * (1 - pStale);
         const retries = eo.retries ?? e.retries ?? 0;
         const sync = e.sync !== false;
 
@@ -320,10 +483,29 @@ export class Simulator {
           attempts += pk;
           pk *= pFailAttempt;
         }
-        const pFinal = pk;
-        const perAttempt = timeout > 0 ? (1 - pTimeout) * Math.min(callLat, timeout) + pTimeout * timeout : callLat;
+        let pFinal = pk;
+        const healthy = timeout > 0 ? (1 - pTimeout) * Math.min(callLat, timeout) + pTimeout * timeout : callLat;
+        const perAttempt = (1 - pStale) * healthy + pStale * (timeout > 0 ? timeout : STALE_HANG_MS);
+        let lat = perAttempt * attempts;
+        let load = attempts;
+        let state: BreakerState | undefined;
+        if (sync && this.breakerOn(e)) {
+          const b = this.stepBreaker(e, PE[e.id]?.breaker === 'open' ? 1 : pFinal, dt);
+          state = b.state;
+          if (b.state === 'open') {
+            lat = FAST_FAIL_MS;
+            load = 0;
+            pFinal = 1;
+          } else if (b.state === 'half-open') {
+            lat = PROBE_SHARE * lat + (1 - PROBE_SHARE) * FAST_FAIL_MS;
+            load = PROBE_SHARE * attempts;
+            pFinal = PROBE_SHARE * pFinal + (1 - PROBE_SHARE);
+          }
+        } else {
+          this.breakers.delete(e.id);
+        }
         calls.push({
-          e, calls: nCalls, callLat, pTimeout, attempts, pFinal, perAttempt, sync,
+          e, calls: nCalls, callLat, pTimeout, attempts: load, pFinal, lat, sync, pStale, state,
           fallback: !!(eo.fallback ?? e.fallback), childErr: child?.err ?? 0,
         });
       }
@@ -338,7 +520,7 @@ export class Simulator {
         const step = info?.get(c.e.to);
         const runP = step ? step.after.reduce((acc, a) => acc * (1 - (failOf.get(a) ?? 0)), 1) : 1;
         if (c.sync) {
-          const lat = runP * c.calls * c.perAttempt * c.attempts;
+          const lat = runP * c.calls * c.lat;
           if (step?.group) groups.set(step.group, Math.max(groups.get(step.group) ?? 0, lat));
           else downstreamMs += lat;
           if (c.fallback) {
@@ -347,25 +529,38 @@ export class Simulator {
             success *= Math.pow(1 - runP * c.pFinal, c.calls);
           }
         }
+        const rps = (down ? 0 : (P[id]?.served ?? lambda)) * c.calls * c.attempts * runP;
+        // Each stale connection that gets used is thrown away; idle ones are dropped slowly.
+        const st = this.stale.get(c.e.id);
+        if (st) {
+          st.n -= (rps * c.pStale + st.n / POOL_IDLE_SEC) * dt;
+          if (st.n < 0.5) {
+            this.stale.delete(c.e.id);
+            this.noteRefreshed(st.target);
+          }
+        }
         E[c.e.id] = {
-          rps: (down ? 0 : (P[id]?.served ?? lambda)) * c.calls * c.attempts * runP,
+          rps,
           latencyMs: c.callLat,
           pTimeout: c.pTimeout,
           pFail: c.sync ? c.pFinal : c.childErr,
           attempts: c.attempts,
           runP,
+          stale: st && st.n >= 0.5 ? st.n / st.pool : undefined,
+          breaker: c.state,
         };
       }
       for (const g of groups.values()) downstreamMs += g;
 
       if (down) {
+        this.queueUserRetries(id, lambda, 1, dt);
         // Requests failing now; some will be retried when it comes back.
         const l = this.lifeOf(id);
         l.restoredAt = null;
         l.deferred = Math.min(l.deferred + lambda * dt * params.retryAfterOutage, Math.max(l.baseline, lambda) * 120);
         N[id] = {
           arrival: lambda, served: 0, capacity: 0, util: 0, serviceMs: S, waitMs: 0,
-          latencyMs: 1, err: 1, backlog: 0, down: true, degraded: false, unknown,
+          latencyMs: 1, err: 1, backlog: 0, down: true, degraded: false, unknown, retryRps: retryIn[id],
         };
         continue;
       }
@@ -408,7 +603,9 @@ export class Simulator {
         degraded,
         unknown,
         warmup,
+        retryRps: retryIn[id],
       };
+      this.queueUserRetries(id, lambda, N[id].err, dt);
       // Normal load, learned while healthy (used to cap pent-up demand).
       if (warmup === undefined) {
         const l = this.lifeOf(id);
@@ -421,6 +618,24 @@ export class Simulator {
     this.edgeM = E;
     this.t += dt;
     this.watchOutages();
+  }
+
+  /** Failed requests at an entrypoint: some come back a few seconds later, and can fail again. */
+  private queueUserRetries(id: string, lambda: number, err: number, dt: number) {
+    const share = this.params.userRetry;
+    if (share <= 0 || !this.entryRps.has(id) || err <= 0.001) return;
+    const cap = Math.max(this.lifeOf(id).baseline, this.entryRps.get(id)! * this.params.rpsMultiplier) * 60;
+    this.userRetries.set(id, Math.min(cap, (this.userRetries.get(id) ?? 0) + lambda * err * share * dt));
+  }
+
+  private noteRefreshed(target: string) {
+    const o = this.outages.get(target);
+    const leaves = new Set(o?.leaves ?? this.leavesUnder.get(target) ?? [target]);
+    for (const [eid, st] of this.stale) {
+      if (st.target === target || leaves.has(this.edgeById.get(eid)?.to ?? '')) return;
+    }
+    const since = o?.restoredAt != null ? ` ${fmtSec(this.t - o.restoredAt)} after the restart` : '';
+    this.emit('refreshed', target, `Callers' connections to ${this.names.get(target) ?? target} are all fresh again${since}`);
   }
 
   snapshot(): Snapshot {

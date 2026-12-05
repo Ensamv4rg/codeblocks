@@ -83,6 +83,8 @@ export interface GraphEdge {
   retries?: number;
   /** Caller survives this call failing (degraded instead of erroring). */
   fallback?: boolean;
+  /** A circuit breaker guards the call (found in the code). */
+  breaker?: boolean;
   /** "maybe" = the scanner could not resolve the call target with certainty. */
   confidence?: 'certain' | 'maybe';
   note?: string;
@@ -107,6 +109,7 @@ export interface EdgeOverride {
   retries?: number;
   extraMs?: number;
   fallback?: boolean;
+  breaker?: boolean;
 }
 
 export interface SimParams {
@@ -124,9 +127,17 @@ export interface SimParams {
   warmupSec: number;
   /** Capacity right after a restart, as a share of normal (0..1). */
   coldCapacity: number;
+  /** Share of failed requests that users and client apps send again a few seconds later (0..1). */
+  userRetry: number;
+  /** Share of each caller's connection pool still pointing at the old process after a restart (0..1). */
+  stalePools: number;
+  /** Put a circuit breaker on every link, not only the ones found in the code. */
+  breakerAll: boolean;
+  /** Seconds an open breaker waits before letting a few probe calls through. */
+  breakerCooldownSec: number;
 }
 
-export type SimEventKind = 'down' | 'restored' | 'herd' | 'recovered' | 'stuck';
+export type SimEventKind = 'down' | 'restored' | 'herd' | 'recovered' | 'stuck' | 'stale' | 'refreshed' | 'breaker-open' | 'breaker-closed';
 
 export interface SimEvent {
   t: number;
@@ -174,6 +185,8 @@ export interface NodeMetrics {
   unknown: boolean;
   /** 0..1 while warming up after a restart. */
   warmup?: number;
+  /** Requests per second that are users and clients trying again after a failure. */
+  retryRps?: number;
 }
 
 export interface EdgeMetrics {
@@ -184,7 +197,12 @@ export interface EdgeMetrics {
   attempts: number;
   /** Probability the call runs at all (its prerequisite steps succeeded). */
   runP?: number;
+  /** Share of the caller's pool still connected to a process that restarted (0..1). */
+  stale?: number;
+  breaker?: BreakerState;
 }
+
+export type BreakerState = 'closed' | 'open' | 'half-open';
 
 export interface EntryMetrics {
   name: string;

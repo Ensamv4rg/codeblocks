@@ -114,8 +114,46 @@ function SimulationSection() {
           modified={params.coldCapacity !== base.coldCapacity}
           onChange={(v) => setParams({ coldCapacity: v })}
         />
+        <Slider
+          label="Users retry failures"
+          value={params.userRetry}
+          min={0}
+          max={0.95}
+          step={0.05}
+          format={(v) => (v === 0 ? 'never' : `${Math.round(v * 100)}%`)}
+          modified={params.userRetry !== base.userRetry}
+          onChange={(v) => setParams({ userRetry: v })}
+        />
+        <Slider
+          label="Stale pool connections"
+          value={params.stalePools}
+          min={0}
+          max={1}
+          step={0.05}
+          format={(v) => (v === 0 ? 'validated' : `${Math.round(v * 100)}%`)}
+          modified={params.stalePools !== base.stalePools}
+          onChange={(v) => setParams({ stalePools: v })}
+        />
+        <Slider
+          label="Breaker cool-down"
+          value={params.breakerCooldownSec}
+          min={1}
+          max={60}
+          step={1}
+          format={(v) => `${v} s`}
+          modified={params.breakerCooldownSec !== base.breakerCooldownSec}
+          onChange={(v) => setParams({ breakerCooldownSec: v })}
+        />
+        <Toggle
+          label="Circuit breakers on every link"
+          checked={params.breakerAll}
+          onChange={(v) => setParams({ breakerAll: v })}
+        />
         <p className="muted small">
           Failed requests partly come back when a service restarts, and it starts cold: the thundering herd.
+          Users also retry failures a few seconds later, and those retries can fail again.
+          Callers' pools keep connections to the old process: each one fails (or hangs until the timeout) the first time it is used,
+          so a link can stay damaged after its target is back. Breakers stop the retries, but also stop the traffic that would flush the pool.
         </p>
       </details>
       <Slider
@@ -184,6 +222,7 @@ const ENTRY_LIMIT = 6;
 
 const EVENT_ICON: Record<SimEvent['kind'], string> = {
   down: '●', restored: '↻', herd: '⚡', recovered: '✓', stuck: '⚠',
+  stale: '⌁', refreshed: '✓', 'breaker-open': '⊘', 'breaker-closed': '◉',
 };
 
 function EventsSection() {
@@ -553,6 +592,7 @@ function EdgeSection({ id }: { id: string }) {
   const metrics = useApp((s) => s.snapshot?.edges);
   const overrides = useApp((s) => s.edgeOverrides);
   const setOv = useApp((s) => s.setEdgeOverride);
+  const params = useApp((s) => s.params);
   if (!vis) return null;
   const leafEdges = vis.leafEdges.map((lid) => edges.find((e) => e.id === lid)!).filter(Boolean);
 
@@ -586,6 +626,8 @@ function EdgeSection({ id }: { id: string }) {
               {(e.callsPerRequest ?? 1) !== 1 && <span className="tag">×{e.callsPerRequest} per request</span>}
               {e.callsComplexity && <span className="tag warn">{e.callsComplexity} calls per request</span>}
               {e.confidence === 'maybe' && <span className="tag warn">maybe</span>}
+              {e.breaker && <span className="tag">circuit breaker</span>}
+              {m?.breaker && m.breaker !== 'closed' && <span className={`tag ${m.breaker === 'open' ? 'bad' : 'warn'}`}>breaker {m.breaker}</span>}
             </div>
             {e.note && <p className="desc small">{e.note}</p>}
             {m && (
@@ -600,6 +642,12 @@ function EdgeSection({ id }: { id: string }) {
                 <span>{m.attempts.toFixed(2)}</span>
                 <span>Fails after retries</span>
                 <span className={m.pFail > 0.005 ? 'err' : ''}>{fmtPct(m.pFail)}</span>
+                {m.stale !== undefined && (
+                  <>
+                    <span>Stale connections</span>
+                    <span className="err" title="Share of the caller's pool still connected to the process that restarted">{fmtPct(m.stale)} of the pool</span>
+                  </>
+                )}
               </div>
             )}
             {e.sync !== false && (
@@ -637,6 +685,11 @@ function EdgeSection({ id }: { id: string }) {
                   checked={ov.fallback ?? e.fallback ?? false}
                   onChange={(v) => setOv(e.id, { fallback: v })}
                 />
+                {e.kind !== 'call' && <Toggle
+                  label="Circuit breaker"
+                  checked={ov.breaker ?? (!!e.breaker || params.breakerAll)}
+                  onChange={(v) => setOv(e.id, { breaker: v })}
+                />}
               </div>
             )}
           </div>

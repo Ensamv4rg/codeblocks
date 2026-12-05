@@ -85,8 +85,10 @@ type Edge struct {
 	TimeoutMs       int    `json:"timeoutMs,omitempty"`
 	Retries         int    `json:"retries,omitempty"`
 	Fallback        bool   `json:"fallback,omitempty"`
-	Confidence      string `json:"confidence,omitempty"`
-	Note            string `json:"note,omitempty"`
+	// A circuit breaker guards the call (Polly, resilience4j, opossum, pybreaker, Hystrix).
+	Breaker    bool   `json:"breaker,omitempty"`
+	Confidence string `json:"confidence,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 type NodeOverride struct {

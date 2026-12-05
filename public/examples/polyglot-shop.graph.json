@@ -509,7 +509,7 @@
       "name": "CreateChargeAsync",
       "kind": "function",
       "parent": "payments/Gateway/StripeClient",
-      "src": "payments/Gateway/StripeClient.cs:10",
+      "src": "payments/Gateway/StripeClient.cs:11",
       "cost": {
         "complexity": "O(1)"
       }
@@ -852,7 +852,8 @@
       "to": "ext:stripe",
       "kind": "http",
       "timeoutMs": 3000,
-      "retries": 2
+      "retries": 2,
+      "breaker": true
     },
     {
       "from": "payments/Ledger/LedgerRecorder.Record",

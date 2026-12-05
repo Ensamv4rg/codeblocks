@@ -125,9 +125,17 @@ func TestPolyglotLinks(t *testing.T) {
 			if e.TimeoutMs != 3000 || e.Retries != 2 {
 				return "HttpClient timeout 3s and Polly RetryAsync(2) expected"
 			}
+			if !e.Breaker {
+				return "Polly CircuitBreakerAsync should mark the link as guarded by a breaker"
+			}
 			return ""
 		}},
-		{"LedgerRecorder.Record", "db:postgres", "db", nil},
+		{"LedgerRecorder.Record", "db:postgres", "db", func(e *graph.Edge) string {
+			if e.Breaker {
+				return "no circuit breaker guards the ledger's database calls"
+			}
+			return ""
+		}},
 		{"email.sendOrderEmail", "ext:sendgrid", "http", nil},
 		{"repo.query_products", "db:postgres", "db", func(e *graph.Edge) string {
 			if e.CallsComplexity != "" {

@@ -6,6 +6,7 @@ public class StripeClient
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(3) };
     private readonly IAsyncPolicy _retry = Policy.Handle<HttpRequestException>().RetryAsync(2);
+    private readonly IAsyncPolicy _breaker = Policy.Handle<HttpRequestException>().CircuitBreakerAsync(5, TimeSpan.FromSeconds(30));
 
     public async Task<string> CreateChargeAsync(string userId, decimal amount)
     {

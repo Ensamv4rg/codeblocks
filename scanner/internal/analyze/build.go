@@ -592,6 +592,9 @@ func (b *builder) httpEdge(s *discover.Service, fn *ir.Func, c *ir.Call, l *link
 		if fallback(fn, c) {
 			a.e.Fallback = true
 		}
+		if breaker(fn) || breaker(settingsFn) {
+			a.e.Breaker = true
+		}
 	}
 }
 
@@ -685,6 +688,9 @@ func (b *builder) links(routes []*route) {
 						}
 						if fallback(fn, c) {
 							a.e.Fallback = true
+						}
+						if breaker(fn) {
+							a.e.Breaker = true
 						}
 					}
 				}

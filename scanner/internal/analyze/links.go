@@ -611,6 +611,22 @@ func retries(f *ir.Func, c *ir.Call) int {
 	return 0
 }
 
+var (
+	breakerDecRe  = regexp.MustCompile(`(?i)@(?:\w+\.)?\w*(?:circuit|breaker)\w*\b|@HystrixCommand`)
+	breakerTextRe = regexp.MustCompile(`\b(?:Advanced)?CircuitBreaker(?:Async)?\s*[(<]|\bAddCircuitBreaker\b|\bAddStandardResilienceHandler\b|\bnew\s+CircuitBreaker\s*\(|\bpybreaker\.|\bCircuitBreaker\.of\s*\(|\bcircuitBreakerFactory\b`)
+)
+
+// breaker reports whether a circuit breaker guards the calls in f: a decorator on
+// the function, or a breaker policy configured in its file.
+func breaker(f *ir.Func) bool {
+	for _, d := range f.Decorators {
+		if breakerDecRe.MatchString(d) {
+			return true
+		}
+	}
+	return breakerTextRe.MatchString(f.File.Text)
+}
+
 func fallback(f *ir.Func, c *ir.Call) bool {
 	if c.Fallback {
 		return true
