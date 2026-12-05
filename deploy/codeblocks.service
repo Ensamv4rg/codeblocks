@@ -1,0 +1,32 @@
+[Unit]
+Description=codeblocks (code map viewer and GitHub scanner)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=codeblocks
+Group=codeblocks
+EnvironmentFile=-/etc/codeblocks.env
+ExecStart=/opt/codeblocks/bin/codeblocks-server -addr 127.0.0.1:__PORT__ -static /opt/codeblocks/web -cache /var/lib/codeblocks/cache
+Restart=on-failure
+RestartSec=3
+
+# Downloaded repositories are only parsed, never run; the service still gets
+# as little as possible.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/codeblocks
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryMax=3G
+CPUQuota=150%
+
+[Install]
+WantedBy=multi-user.target

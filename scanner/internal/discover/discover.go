@@ -246,3 +246,33 @@ func parseOne(p *ts.Parser, root, path string) *ir.File {
 	}
 	return f
 }
+
+// Keep reports whether a file at rel (relative, forward slashes) is something
+// a scan reads: a source file in a supported language, a build manifest or a
+// config file, outside vendored, generated and (unless includeTests) test folders.
+func Keep(rel string, size, maxBytes int64, includeTests bool) bool {
+	parts := strings.Split(rel, "/")
+	for _, d := range parts[:len(parts)-1] {
+		if skipDirs[d] || strings.HasPrefix(d, ".") || (!includeTests && testDirs[strings.ToLower(d)]) {
+			return false
+		}
+	}
+	name := parts[len(parts)-1]
+	if strings.HasSuffix(name, ".csproj") || strings.HasSuffix(name, ".fsproj") {
+		return size <= maxBytes
+	}
+	for _, m := range manifests {
+		if name == m {
+			return size <= maxBytes
+		}
+	}
+	for _, c := range configFiles {
+		if name == c {
+			return size <= maxBytes
+		}
+	}
+	if lang.ForPath(name) == "" || size > maxBytes {
+		return false
+	}
+	return includeTests || !isTestFile(rel)
+}

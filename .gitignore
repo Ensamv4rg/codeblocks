@@ -11,3 +11,6 @@ scanner/*.exe
 
 # graphs of private projects, never committed
 public/local/
+
+# local deploy settings (server address, key path)
+deploy/.env

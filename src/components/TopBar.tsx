@@ -2,6 +2,11 @@ import { useRef, useState } from 'react';
 import { useApp } from '../state/store';
 import { validateGraph } from '../model/graph';
 import sample from '../samples/shop.graph.json';
+import { ImportDialog } from './ImportDialog';
+
+const params = new URLSearchParams(location.search);
+const linkedRepo = params.get('repo') ?? undefined;
+const linkedRef = params.get('ref') ?? undefined;
 
 const LEVELS = ['Services', 'Modules', 'Functions'];
 
@@ -15,6 +20,7 @@ export function TopBar() {
   const setShowLabels = useApp((s) => s.setShowLabels);
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(!!linkedRepo);
 
   // Which level button matches the current expansion, if any.
   const levels = Math.min(LEVELS.length, tree.maxDepth + 1);
@@ -65,12 +71,16 @@ export function TopBar() {
       </label>
       <div className="spacer" />
       {error && <div className="load-error" onClick={() => setError(null)}>{error}</div>}
+      <button className="btn primary" onClick={() => setImportOpen(true)}>
+        Import from GitHub
+      </button>
       <button className="btn" onClick={download} title="Download the example graph.json to see the format">
         Example JSON
       </button>
-      <button className="btn primary" onClick={() => fileRef.current?.click()}>
+      <button className="btn" onClick={() => fileRef.current?.click()}>
         Open graph.json
       </button>
+      {importOpen && <ImportDialog initialRepo={linkedRepo} initialRef={linkedRef} onClose={() => setImportOpen(false)} />}
       <input
         ref={fileRef}
         type="file"
