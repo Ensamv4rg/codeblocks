@@ -19,9 +19,21 @@ type urlTarget struct {
 	host     string // api.stripe.com
 	key      string // the env/config key it came from, e.g. PAYMENTS_URL
 	relative bool   // a path with no host: the client's base address decides
+	// The named source the URL comes from (Settings.payments_url, PaymentsClient._http,
+	// config.BASE_URL), even when its value can't be known. Calls sharing it reach the
+	// same service.
+	symbol string
 }
 
 func (t urlTarget) found() bool { return t.host != "" || t.key != "" }
+
+// named returns r if it found a value or a deeper source, else the source sym.
+func named(sym string, r urlTarget) urlTarget {
+	if r.found() || r.symbol != "" {
+		return r
+	}
+	return urlTarget{symbol: sym}
+}
 
 var (
 	absURLRe   = regexp.MustCompile(`(?i)\b(?:https?|wss?)://(?:[^/\s"'@{}]+@)?([a-z0-9][a-z0-9.-]*[a-z0-9])(?::\d+)?`)
@@ -66,6 +78,12 @@ func (p *project) urlTarget(fn *ir.Func, l *link, c *ir.Call) urlTarget {
 	if t.found() {
 		return t
 	}
+	best := t.symbol // the first named source seen, used if no value turns up
+	keep := func(r urlTarget) {
+		if best == "" && r.symbol != "" {
+			best = r.symbol
+		}
+	}
 	// Through a wrapper: its own URL expression may carry the base (f"{self.settings.api_base}{path}"),
 	// unless it is just the path parameter.
 	if l.clientFn != nil && l.wrapperURL != "" {
@@ -75,6 +93,8 @@ func (p *project) urlTarget(fn *ir.Func, l *link, c *ir.Call) urlTarget {
 				// url = path: the caller's argument decides
 			} else if r := p.resolveExpr(l.clientFn, l.wrapperURL, 1); r.found() {
 				return r
+			} else {
+				keep(r)
 			}
 		}
 	}
@@ -86,8 +106,12 @@ func (p *project) urlTarget(fn *ir.Func, l *link, c *ir.Call) urlTarget {
 		recvFn, recv = l.clientFn, l.clientRecv // through a wrapper: its client's base address
 	}
 	if recv != "" {
-		if b := p.clientBase(recvFn, recv, 0); b.found() {
+		b := p.clientBase(recvFn, recv, 0)
+		if b.found() {
 			return b
+		}
+		if t.relative || best == "" {
+			keep(b) // a relative path: the client is what identifies the service
 		}
 	}
 	// The URL is often built in a local first: var url = $"{_o.SiteUrl}/x"; Http.SendAsync(req)
@@ -102,10 +126,12 @@ func (p *project) urlTarget(fn *ir.Func, l *link, c *ir.Call) urlTarget {
 		for _, name := range names {
 			if r := p.resolveExpr(fn, fn.Consts[name], 1); r.found() {
 				return r
+			} else {
+				keep(r)
 			}
 		}
 	}
-	return urlTarget{}
+	return urlTarget{symbol: best, relative: t.relative}
 }
 
 func cleanExpr(e string) string {
@@ -202,16 +228,17 @@ func (p *project) resolveExpr(fn *ir.Func, e string, depth int) urlTarget {
 	for strOpRe.MatchString(lead) {
 		lead = strOpRe.ReplaceAllString(lead, "")
 	}
-	if t := p.resolvePath(fn, lead, depth+1); t.found() {
+	t := p.resolvePath(fn, lead, depth+1)
+	if t.found() {
 		return t
 	}
 	// x ?? "https://default", x or "https://..."
 	if strings.ContainsAny(e, "?|") || strings.Contains(e, " or ") {
 		if h := absURLRe.FindStringSubmatch(e); h != nil {
-			return urlTarget{host: strings.ToLower(h[1])}
+			return urlTarget{host: strings.ToLower(h[1]), symbol: t.symbol}
 		}
 	}
-	return urlTarget{}
+	return t
 }
 
 // matchBrace returns the index of the brace closing the one at i.
@@ -275,16 +302,31 @@ func (p *project) resolvePath(fn *ir.Func, term string, depth int) urlTarget {
 		return urlTarget{}
 	}
 	svc := p.svcOf[fn.File]
+	owner := func(class string) string { // Class, or the module for top-level code
+		if class != "" {
+			return class
+		}
+		return strings.TrimSuffix(path.Base(fn.File.Rel), path.Ext(fn.File.Rel))
+	}
 	// A method call: follow what it returns. self._url("x"), BuildUrl(), settings.api_url()
 	if strings.HasSuffix(term, ")") {
 		if m := callTailRe.FindStringSubmatch(term); m != nil {
 			recv := strings.TrimRight(strings.TrimSpace(m[1]), ".:->")
-			for _, method := range p.methodsFor(fn, recv, m[2]) {
+			methods := p.methodsFor(fn, recv, m[2])
+			var best urlTarget
+			for _, method := range methods {
 				for _, ret := range method.Returns {
-					if r := p.resolveExpr(method, ret, depth+1); r.found() {
+					r := p.resolveExpr(method, ret, depth+1)
+					if r.found() {
 						return r
 					}
+					if best.symbol == "" {
+						best = r
+					}
 				}
+			}
+			if len(methods) > 0 {
+				return named(owner(methods[0].Class)+"."+m[2]+"()", best)
 			}
 		}
 		return urlTarget{}
@@ -293,30 +335,30 @@ func (p *project) resolvePath(fn *ir.Func, term string, depth int) urlTarget {
 	if len(segs) == 1 {
 		name := segs[0]
 		if v, ok := fn.Consts[name]; ok {
-			return p.resolveExpr(fn, v, depth+1)
+			return p.resolveExpr(fn, v, depth+1) // a local: its value is the source
 		}
 		if i := indexOf(fn.Params, name); i >= 0 {
-			if r := p.bindParam(fn, i, depth+1); r.found() {
-				return r
-			}
+			return p.bindParam(fn, i, depth+1)
 		}
 		if fn.Class != "" {
-			if r := p.classMember(fn, fn.Class, name, depth+1); r.found() {
+			if r := p.classMember(fn, fn.Class, name, depth+1); r.found() || r.symbol != "" {
 				return r
 			}
 		}
 		if v, ok := fn.File.Consts[name]; ok {
-			return p.resolveExpr(fn, v, depth+1)
+			return named(owner("")+"."+name, p.resolveExpr(fn, v, depth+1))
 		}
 		for _, im := range fn.File.Imports {
 			if orig, ok := im.Names[name]; ok {
+				sym := strings.TrimLeft(im.Source, "./") + "." + orig
 				for _, f := range p.filesFor(fn.File, im.Source) {
 					if v, ok := f.Consts[orig]; ok && len(f.Funcs) > 0 {
-						return p.resolveExpr(f.Funcs[0], v, depth+1)
+						return named(sym, p.resolveExpr(f.Funcs[0], v, depth+1))
 					} else if ok {
-						return p.resolveExpr(fn, v, depth+1)
+						return named(sym, p.resolveExpr(fn, v, depth+1))
 					}
 				}
+				return urlTarget{symbol: sym}
 			}
 		}
 		return urlTarget{}
@@ -330,21 +372,31 @@ func (p *project) resolvePath(fn *ir.Func, term string, depth int) urlTarget {
 	if len(prefix) == 1 {
 		for _, im := range fn.File.Imports {
 			if im.Alias == prefix[0] {
+				sym := strings.TrimLeft(im.Source, "./") + "." + member
 				for _, f := range p.filesFor(fn.File, im.Source) {
 					if v, ok := f.Consts[member]; ok {
-						return p.resolveExpr(fn, v, depth+1)
+						return named(sym, p.resolveExpr(fn, v, depth+1))
 					}
 				}
+				return urlTarget{symbol: sym}
 			}
 		}
 	}
 	if typ := p.typeOfChain(fn, prefix); typ != "" {
-		if r := p.classMember(fn, typ, member, depth+1); r.found() {
+		r := p.classMember(fn, typ, member, depth+1)
+		if r.found() {
 			return r
 		}
-		if r := p.constructedMember(svc, typ, member, depth+1); r.found() {
-			return r
+		if c := p.constructedMember(svc, typ, member, depth+1); c.found() {
+			return c
+		} else if r.symbol == "" || r.symbol == typ+"."+member {
+			return named(typ+"."+member, c)
 		}
+		return r
+	}
+	// Unknown type: the expression itself still names the source (cfg.payments_url).
+	if root := prefix[0]; root != "self" && root != "this" && indexOf(fn.Params, root) < 0 {
+		return urlTarget{symbol: strings.Join(segs, ".")}
 	}
 	return urlTarget{}
 }
@@ -370,7 +422,12 @@ func (p *project) typeOfChain(fn *ir.Func, segs []string) string {
 		typ = first // static: Settings.BaseUrl
 	case fn.Consts[first] != "":
 		typ = p.typeOfValue(fn, fn.Consts[first]) // settings = Settings.from_env()
+	case fn.File.Consts[first] != "":
+		typ = p.typeOfValue(fn, fn.File.Consts[first]) // module-level settings = Settings()
 	default:
+		typ = p.importedType(fn, first) // from config import settings
+	}
+	if typ == "" {
 		return ""
 	}
 	for _, seg := range segs[1:] {
@@ -386,6 +443,31 @@ func (p *project) typeOfChain(fn *ir.Func, segs []string) string {
 		typ = next
 	}
 	return typ
+}
+
+// importedType is the type of a module-level object imported by name.
+func (p *project) importedType(fn *ir.Func, name string) string {
+	for _, im := range fn.File.Imports {
+		orig, ok := im.Names[name]
+		if !ok {
+			continue
+		}
+		for _, f := range p.filesFor(fn.File, im.Source) {
+			if t := f.Vars[orig]; t != "" {
+				return t
+			}
+			if v, ok := f.Consts[orig]; ok {
+				ctx := fn
+				if len(f.Funcs) > 0 {
+					ctx = f.Funcs[0]
+				}
+				if t := p.typeOfValue(ctx, v); t != "" {
+					return t
+				}
+			}
+		}
+	}
+	return ""
 }
 
 var ctorCallRe = regexp.MustCompile(`^(?:new\s+)?([A-Z][\w]*)(?:\s*<[^>]*>)?\s*(?:\.\s*([A-Za-z_]\w*)\s*)?\(`)
@@ -425,26 +507,45 @@ func leadOfString(v string) string {
 // (in the method that assigned it, so its parameters can be followed).
 func (p *project) classMember(fn *ir.Func, typ, member string, depth int) urlTarget {
 	svc := p.svcOf[fn.File]
+	sym := typ + "." + member
+	known := false
+	var deeper urlTarget
 	for _, c := range p.classes[svc][typ] {
+		if _, isField := c.Fields[member]; isField {
+			known = true
+		}
 		if v, ok := c.Consts[member]; ok {
+			known = true
 			ctx := c.ConstFn[member]
 			if ctx == nil {
 				ctx = p.anyMethod(svc, typ, fn)
 			}
-			if r := p.resolveExpr(ctx, v, depth); r.found() {
+			r := p.resolveExpr(ctx, v, depth)
+			if r.found() {
 				return r
+			}
+			if deeper.symbol == "" {
+				deeper = r
 			}
 		}
 	}
 	// A property or method with that name (Python @property, C# get => ...)
 	for _, m := range p.methods[svc][typ][member] {
+		known = true
 		for _, ret := range m.Returns {
-			if r := p.resolveExpr(m, ret, depth); r.found() {
+			r := p.resolveExpr(m, ret, depth)
+			if r.found() {
 				return r
+			}
+			if deeper.symbol == "" {
+				deeper = r
 			}
 		}
 	}
-	return urlTarget{}
+	if !known {
+		return urlTarget{}
+	}
+	return named(sym, deeper)
 }
 
 func (p *project) anyMethod(svc *discover.Service, typ string, fallback *ir.Func) *ir.Func {
@@ -503,17 +604,22 @@ func argFor(args []string, name string, pos int) string {
 // bindParam follows a parameter to the arguments passed at its call sites.
 func (p *project) bindParam(fn *ir.Func, i int, depth int) urlTarget {
 	name := fn.Params[i]
+	var best urlTarget
 	for n, site := range p.callers[fn] {
 		if n >= 6 {
 			break
 		}
 		if arg := argFor(site.args, name, i); arg != "" {
-			if r := p.resolveExpr(site.fn, arg, depth); r.found() {
+			r := p.resolveExpr(site.fn, arg, depth)
+			if r.found() {
 				return r
+			}
+			if best.symbol == "" {
+				best = r
 			}
 		}
 	}
-	return urlTarget{}
+	return best
 }
 
 // methodsFor finds the methods a call like recv.name(...) can reach.
@@ -548,13 +654,21 @@ func (p *project) clientBase(fn *ir.Func, recv string, depth int) urlTarget {
 	}
 	svc := p.svcOf[fn.File]
 	cls := p.classOf[fn]
+	var best urlTarget
+	keep := func(r urlTarget) {
+		if best.symbol == "" && r.symbol != "" {
+			best = r
+		}
+	}
 	// _http.BaseAddress = new Uri(x) / client.defaults.baseURL = x
 	if cls != nil {
 		for _, c := range p.classes[svc][cls.Name] {
 			if v, ok := c.ClientBase[obj]; ok {
-				if r := p.resolveExpr(p.anyMethod(svc, cls.Name, fn), v, depth+1); r.found() {
+				r := p.resolveExpr(p.anyMethod(svc, cls.Name, fn), v, depth+1)
+				if r.found() {
 					return r
 				}
+				keep(r)
 			}
 		}
 	}
@@ -580,9 +694,15 @@ func (p *project) clientBase(fn *ir.Func, recv string, depth int) urlTarget {
 	}
 	for _, init := range inits {
 		if m := baseKwRe.FindStringSubmatch(init); m != nil {
-			if r := p.resolveExpr(fn, m[1], depth+1); r.found() {
+			r := p.resolveExpr(fn, m[1], depth+1)
+			if r.found() {
 				return r
 			}
+			keep(r)
+		}
+		// IHttpClientFactory: _factory.CreateClient("payments") is the "payments" client.
+		if m := namedClientRe.FindStringSubmatch(init); m != nil {
+			keep(urlTarget{symbol: "HttpClient(" + m[1] + ")"})
 		}
 	}
 	// ASP.NET typed client: services.AddHttpClient<ThisClass>(c => c.BaseAddress = new Uri(x))
@@ -595,15 +715,31 @@ func (p *project) clientBase(fn *ir.Func, recv string, depth int) urlTarget {
 					if len(f.Funcs) > 0 {
 						ctx = f.Funcs[0]
 					}
-					if r := p.resolveExpr(ctx, b[1], depth+1); r.found() {
+					r := p.resolveExpr(ctx, b[1], depth+1)
+					if r.found() {
 						return r
 					}
+					keep(r)
 				}
+				keep(urlTarget{symbol: cls.Name}) // a typed client is its own identity
 			}
 		}
 	}
-	return urlTarget{}
+	// Otherwise the client field itself identifies the service: PaymentsApi._http
+	if best.symbol == "" && cls != nil && len(segs) <= 2 {
+		for _, c := range p.classes[svc][cls.Name] {
+			if _, ok := c.Fields[obj]; ok {
+				return urlTarget{symbol: cls.Name + "." + obj}
+			}
+			if _, ok := c.Consts[obj]; ok {
+				return urlTarget{symbol: cls.Name + "." + obj}
+			}
+		}
+	}
+	return best
 }
+
+var namedClientRe = regexp.MustCompile(`CreateClient\(\s*"([^"]+)"`)
 
 // configValue looks a key up in the service's and the repository's config
 // files (.env examples, docker-compose, appsettings.json, application.properties/yml).
@@ -643,6 +779,18 @@ func (p *project) externalNode(fn *ir.Func, t urlTarget) (id, name string) {
 		return "ext:" + t.host, hostName(t.host)
 	case t.key != "":
 		return "ext:cfg:" + strings.ToLower(t.key), humanizeKey(t.key) + " (" + t.key + ")"
+	case t.symbol != "":
+		svc := p.svcOf[fn.File]
+		member := t.symbol
+		if i := strings.LastIndex(member, "."); i >= 0 && i < len(member)-1 {
+			member = member[i+1:]
+		}
+		member = strings.Trim(strings.TrimSuffix(member, "()"), "_")
+		label := humanizeKey(member)
+		if strings.HasPrefix(t.symbol, "HttpClient(") || !strings.Contains(t.symbol, ".") || strings.EqualFold(member, "http") || strings.EqualFold(member, "client") || strings.EqualFold(member, "session") {
+			label = humanizeKey(strings.TrimSuffix(strings.Split(t.symbol, ".")[0], "Client"))
+		}
+		return "ext:sym:" + svc.Name + "/" + strings.ToLower(t.symbol), label + " (" + t.symbol + ")"
 	}
 	owner := fn.Class
 	if owner == "" {

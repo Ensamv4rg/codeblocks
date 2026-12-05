@@ -573,6 +573,8 @@ func (b *builder) httpEdge(s *discover.Service, fn *ir.Func, c *ir.Call, l *link
 		note := ""
 		if target.key != "" {
 			note = "URL from " + target.key
+		} else if target.host == "" && target.symbol != "" {
+			note = "URL from " + target.symbol + " (value unknown)"
 		}
 		aggs = append(aggs, b.edge(from, to, "http", c, false, note))
 	}

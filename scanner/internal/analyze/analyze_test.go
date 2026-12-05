@@ -274,10 +274,10 @@ func TestClientServer(t *testing.T) {
 func TestExternalServicesAreNamed(t *testing.T) {
 	g := scan(t, "../../testdata/client-server")
 	want := map[string]struct{ to, name string }{
-		"GeoClient.Lookup": {"ext:maps.example.com", "Example (maps.example.com)"}, // property initialiser via a local
-		"KeepAlive.Ping":   {"ext:cfg:keepalive_url", "Keepalive (KEEPALIVE_URL)"}, // config key, no value
-		"weather.today":    {"ext:api.weather.example.org", ""},                    // env var resolved in .env.example
-		"Mystery.Call":     {"ext:http:client/Mystery", "External HTTP · Mystery"}, // nothing to go on
+		"GeoClient.Lookup": {"ext:maps.example.com", "Example (maps.example.com)"},      // property initialiser via a local
+		"KeepAlive.Ping":   {"ext:cfg:keepalive_url", "Keepalive (KEEPALIVE_URL)"},      // config key, no value
+		"weather.today":    {"ext:api.weather.example.org", ""},                         // env var resolved in .env.example
+		"Mystery.Call":     {"ext:sym:client/mystery._http", "Mystery (Mystery._http)"}, // only the client field
 	}
 	names := map[string]string{}
 	for _, n := range g.Nodes {
@@ -453,5 +453,31 @@ func TestSteps(t *testing.T) {
 	}
 	if got := short(cs["Upload"].After); got != "A,B" {
 		t.Errorf("Upload needs A and B, after = %q", got)
+	}
+}
+
+func TestServicesBySymbol(t *testing.T) {
+	g := scan(t, "../../testdata/symbols")
+	to := func(from string) []string {
+		var out []string
+		for _, e := range g.Edges {
+			if strings.HasSuffix(e.From, from) && e.Kind == "http" {
+				out = append(out, e.To)
+			}
+		}
+		return out
+	}
+	charge, refund, book := to("billing.charge"), to("billing.refund"), to("billing.book")
+	if len(charge) != 1 || len(refund) != 1 || len(book) != 1 {
+		t.Fatalf("want one link each, got %v %v %v", charge, refund, book)
+	}
+	if charge[0] != refund[0] {
+		t.Errorf("calls through settings.payments_url should reach one service: %s vs %s", charge[0], refund[0])
+	}
+	if charge[0] == book[0] {
+		t.Errorf("payments_url and ledger_url are different services, both went to %s", book[0])
+	}
+	if !strings.Contains(charge[0], "payments_url") {
+		t.Errorf("the service should be named after its variable, got %s", charge[0])
 	}
 }
