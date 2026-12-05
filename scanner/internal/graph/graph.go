@@ -9,7 +9,7 @@ type Graph struct {
 	Defaults    *Params      `json:"defaults,omitempty"`
 	Entrypoints []Entrypoint `json:"entrypoints"`
 	Nodes       []*Node      `json:"nodes"`
-	Edges       []*Edge      `json:"edges"`
+	Edges       []*Edge      `json:"edges"` // never null: a project without links has []
 	Scenarios   []Scenario   `json:"scenarios,omitempty"`
 	// Who uses which data models (not data flow: these don't carry traffic).
 	Refs []Ref `json:"refs,omitempty"`
@@ -61,6 +61,17 @@ type Node struct {
 	Cost        *Cost   `json:"cost,omitempty"`
 	Concurrency int     `json:"concurrency,omitempty"`
 	Fields      []Field `json:"fields,omitempty"`
+	// The order of a function's calls and which ones need another's result.
+	Steps []Step `json:"steps,omitempty"`
+}
+
+// Step: a call to To. After: steps whose result it needs (so it doesn't run if
+// they fail). Group: steps started together (they overlap in time).
+type Step struct {
+	To          string   `json:"to"`
+	After       []string `json:"after,omitempty"`
+	Group       string   `json:"group,omitempty"`
+	Conditional bool     `json:"conditional,omitempty"`
 }
 
 type Edge struct {

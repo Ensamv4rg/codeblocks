@@ -47,7 +47,18 @@ A call through an interface with several implementations becomes a *maybe* link 
 
 **Real-time pushes and mail.** SignalR `Clients.All/Group(...).SendAsync("Event")` and Socket.IO `io.emit("event")` become channels, and `hubConnection.On("Event")` / `socket.on("event")` handlers consume them. MailKit, `SmtpClient`, smtplib and nodemailer link to an SMTP server node.
 
-**Which external service a call reaches.** The URL expression is followed back to where its value comes from:
+**Which external service a call reaches.** The URL argument is followed from its leading term (the base of `{base}/path` or `base + "/x"`) along an exact chain:
+- local variables
+- parameters, bound to the arguments at each call site, constructors included
+- `self.x` and fields, followed in the method that assigned them
+- typed members such as `self.settings.api_base`, including dataclass and property defaults and the arguments where the object is constructed
+- the value a method returns (`self._url("send")`)
+- module constants and imports
+- environment and config keys
+
+A relative URL takes the base address of the client it's called on: `HttpClient.BaseAddress`, `AddHttpClient<T>(...)`, `axios.create({ baseURL })`, `httpx.Client(base_url=)`. Nothing is guessed from names elsewhere in the code. Set `CODEBLOCKS_TRACE_URLS=1` to print each resolution step.
+
+Earlier sources of values covered by this:
 - local variables, fields and properties, including their initialisers (`string SiteUrl { get; } = "https://..."`) and object initialisers
 - module constants and imported settings
 - environment and config lookups (`os.environ`, `process.env`, `IConfiguration["X"]`, `@Value("${x}")`, `getenv`), whose values are looked up in `.env.example`, compose files, `appsettings*.json` and `application.properties/yml`
@@ -58,6 +69,8 @@ Each destination becomes its own node:
 - **nothing to go on:** a node per calling class, "External HTTP · Foo"
 
 Taking one down doesn't take the others with it.
+
+**Step dependencies.** Within a function, def-use dataflow shows which calls need another call's result. A call depends on another when its receiver, its arguments or the `if` conditions around it read a variable that holds the other's result, directly or through other assignments. Calls passed to `Promise.all`, `asyncio.gather` or `Task.WhenAll`, or started first and awaited together, form a parallel group. Each function node gets `steps: [{ to, after, group, conditional }]`. This is exact for local variables. Data passed through mutated object fields, globals or callbacks isn't seen.
 
 **Data models.** Classes that are mostly data become `model` nodes with their fields:
 - entities (`@Entity`, `[Table]`), records, dataclasses, pydantic/SQLModel/Django models, TS interfaces

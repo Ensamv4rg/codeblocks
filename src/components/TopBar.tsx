@@ -10,6 +10,12 @@ import type { Mode } from '../theme/themes';
 const params = new URLSearchParams(location.search);
 const linkedRepo = params.get('repo') ?? undefined;
 const linkedRef = params.get('ref') ?? undefined;
+// Back from "Sign in with GitHub": reopen the import dialog.
+const backFromSignIn = params.get('import') === '1';
+if (backFromSignIn) {
+  params.delete('import');
+  history.replaceState(null, '', location.pathname + (params.toString() ? `?${params}` : ''));
+}
 
 const LEVELS = ['Services', 'Modules', 'Functions'];
 
@@ -26,7 +32,7 @@ export function TopBar({ mode }: { mode: Mode }) {
   const setShowLabels = useApp((s) => s.setShowLabels);
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
-  const [importOpen, setImportOpen] = useState(!!linkedRepo);
+  const [importOpen, setImportOpen] = useState(!!linkedRepo || backFromSignIn);
 
   // Which level button matches the current expansion, if any.
   const levels = Math.min(LEVELS.length, tree.maxDepth + 1);

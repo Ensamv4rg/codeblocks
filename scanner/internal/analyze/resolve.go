@@ -24,6 +24,21 @@ type project struct {
 	svcFns  map[*discover.Service]map[string][]*ir.Func // top-level functions by name
 	byName  map[*discover.Service]map[string][]*ir.Func // methods by name
 	impls   map[*discover.Service]map[string][]string   // base type -> subclasses
+	// Filled after call resolution: who calls each function with which arguments,
+	// and where each type is constructed (for following values back).
+	callers    map[*ir.Func][]callSite
+	constructs map[*discover.Service]map[string][]construct
+}
+
+type callSite struct {
+	fn   *ir.Func
+	args []string
+}
+
+type construct struct {
+	fn   *ir.Func
+	args []string
+	init map[string]string
 }
 
 func newProject(svcs []*discover.Service, rootCfg string) *project {

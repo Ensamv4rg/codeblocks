@@ -49,6 +49,15 @@ export interface GraphNode {
   concurrency?: number;
   /** Data models: their fields. */
   fields?: { name: string; type?: string }[];
+  /** A function's calls in order; `after` = steps whose result it needs, `group` = started together. */
+  steps?: Step[];
+}
+
+export interface Step {
+  to: string;
+  after?: string[];
+  group?: string;
+  conditional?: boolean;
 }
 
 /** A dependency on a data model (no traffic): reads/writes fields, creates it, uses it, or (model) has it. */
@@ -173,6 +182,8 @@ export interface EdgeMetrics {
   pTimeout: number;
   pFail: number;
   attempts: number;
+  /** Probability the call runs at all (its prerequisite steps succeeded). */
+  runP?: number;
 }
 
 export interface EntryMetrics {

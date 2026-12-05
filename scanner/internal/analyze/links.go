@@ -157,8 +157,12 @@ type link struct {
 	method string // HTTP method
 	url    string // URL or path text
 	expr   string // the argument expression the URL comes from
-	hint   string // text that may name the target service (env var, host)
-	topic  string
+	// For calls through an HTTP wrapper: the wrapper and the client it uses.
+	clientFn   *ir.Func
+	clientRecv string
+	wrapperURL string // the wrapper's own URL expression, which may hold the base
+	hint       string // text that may name the target service (env var, host)
+	topic      string
 }
 
 var (
@@ -336,7 +340,7 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 			}
 		}
 		for _, s := range sdks {
-			if strings.Contains(root, s.key) || strings.Contains(src, s.key) || strings.Contains(strings.ToLower(recvType), s.key) {
+			if sdkMatch(s.key, root, src, recvType) {
 				return &link{kind: linkSDK, url: s.id, hint: s.name}
 			}
 		}
@@ -406,6 +410,27 @@ func urlFromArg(arg string, strs []string) string {
 		}
 	}
 	return strings.Join(strs, "")
+}
+
+var sdkSepRe = regexp.MustCompile(`[/@._:-]+`)
+
+// sdkMatch: the receiver is the SDK itself (stripe.charges, sgMail.send), its
+// type starts with the name (StripeClient), or it was imported from that package.
+// Substrings of unrelated identifiers don't count.
+func sdkMatch(key, root, src, recvType string) bool {
+	r := strings.ToLower(root)
+	if r == key || strings.TrimSuffix(strings.TrimSuffix(r, "_client"), "client") == key {
+		return true
+	}
+	if t := strings.ToLower(recvType); t != "" && strings.HasPrefix(t, key) && len(key) >= 4 {
+		return true
+	}
+	for _, seg := range sdkSepRe.Split(src, -1) {
+		if seg == key {
+			return true
+		}
+	}
+	return false
 }
 
 func unquoteSimple(s string) string { return strings.Trim(strings.TrimSpace(s), "\"'`") }

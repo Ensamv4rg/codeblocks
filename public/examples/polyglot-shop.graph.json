@@ -43,7 +43,21 @@
       "cost": {
         "complexity": "O(1)"
       },
-      "concurrency": 32
+      "concurrency": 32,
+      "steps": [
+        {
+          "to": "cache:redis"
+        },
+        {
+          "to": "catalog/app/repo.query_products"
+        },
+        {
+          "to": "catalog/app/search.rank_results",
+          "after": [
+            "catalog/app/repo.query_products"
+          ]
+        }
+      ]
     },
     {
       "id": "catalog/app/main.get_product",
@@ -157,7 +171,18 @@
       "cost": {
         "complexity": "O(1)"
       },
-      "concurrency": 32
+      "concurrency": 32,
+      "steps": [
+        {
+          "to": "gateway/src/auth.verifyToken"
+        },
+        {
+          "to": "catalog/app/main.get_products"
+        },
+        {
+          "to": "recommender/src/server.GET /recommendations"
+        }
+      ]
     },
     {
       "id": "gateway/src/server.handleCheckout",
@@ -169,7 +194,15 @@
       "cost": {
         "complexity": "O(1)"
       },
-      "concurrency": 32
+      "concurrency": 32,
+      "steps": [
+        {
+          "to": "gateway/src/auth.verifyToken"
+        },
+        {
+          "to": "orders/src/main/java/shop/orders/OrderController.createOrder"
+        }
+      ]
     },
     {
       "id": "notifications",
@@ -225,7 +258,18 @@
       "src": "notifications/src/email.js:11",
       "cost": {
         "complexity": "O(1)"
-      }
+      },
+      "steps": [
+        {
+          "to": "notifications/src/email.renderTemplate"
+        },
+        {
+          "to": "ext:sendgrid",
+          "after": [
+            "notifications/src/email.renderTemplate"
+          ]
+        }
+      ]
     },
     {
       "id": "orders",
@@ -318,7 +362,40 @@
       "cost": {
         "complexity": "O(1)"
       },
-      "concurrency": 32
+      "concurrency": 32,
+      "steps": [
+        {
+          "to": "orders/src/main/java/shop/orders/CartValidator.validate"
+        },
+        {
+          "to": "orders/src/main/java/shop/orders/PricingEngine.applyDiscounts"
+        },
+        {
+          "to": "orders/src/main/java/shop/orders/FakePaymentGateway.charge",
+          "after": [
+            "orders/src/main/java/shop/orders/PricingEngine.applyDiscounts"
+          ]
+        },
+        {
+          "to": "orders/src/main/java/shop/orders/HttpPaymentGateway.charge",
+          "after": [
+            "orders/src/main/java/shop/orders/PricingEngine.applyDiscounts"
+          ]
+        },
+        {
+          "to": "db:postgres",
+          "after": [
+            "orders/src/main/java/shop/orders/PricingEngine.applyDiscounts"
+          ]
+        },
+        {
+          "to": "queue:order-events",
+          "after": [
+            "db:postgres",
+            "orders/src/main/java/shop/orders/PricingEngine.applyDiscounts"
+          ]
+        }
+      ]
     },
     {
       "id": "orders/src/main/java/shop/orders/PricingEngine",
@@ -383,7 +460,21 @@
       "cost": {
         "complexity": "O(1)"
       },
-      "concurrency": 32
+      "concurrency": 32,
+      "steps": [
+        {
+          "to": "payments/Fraud/FraudScorer.Score"
+        },
+        {
+          "to": "payments/Gateway/StripeClient.CreateChargeAsync"
+        },
+        {
+          "to": "payments/Ledger/LedgerRecorder.Record",
+          "after": [
+            "payments/Gateway/StripeClient.CreateChargeAsync"
+          ]
+        }
+      ]
     },
     {
       "id": "payments/Fraud/FraudScorer",
@@ -486,7 +577,18 @@
       "cost": {
         "complexity": "O(1)"
       },
-      "concurrency": 32
+      "concurrency": 32,
+      "steps": [
+        {
+          "to": "recommender/src/similarity.loadItems"
+        },
+        {
+          "to": "recommender/src/similarity#Recommender.rank",
+          "after": [
+            "recommender/src/similarity.loadItems"
+          ]
+        }
+      ]
     },
     {
       "id": "recommender/src/similarity",
@@ -541,7 +643,15 @@
       "src": "recommender/src/similarity.cpp:25",
       "cost": {
         "complexity": "O(n^2)"
-      }
+      },
+      "steps": [
+        {
+          "to": "recommender/src/similarity.similarity"
+        },
+        {
+          "to": "recommender/src/similarity.mergeSort"
+        }
+      ]
     },
     {
       "id": "cache:redis",

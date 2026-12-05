@@ -21,6 +21,8 @@ type File struct {
 	// Assignments to members anywhere in the file, e.g. object initialisers
 	// (new Options { SiteUrl = "..." }): member name -> expressions.
 	MemberAssigns map[string][]string
+	// Module-level HTTP clients and their base URL expression.
+	ClientBase map[string]string
 }
 
 type Import struct {
@@ -43,6 +45,25 @@ type Class struct {
 	// Declared fields in source order, with the type as written (List<OrderLine>).
 	FieldOrder []string
 	FieldRaw   map[string]string
+	// The method that assigned each Consts entry (nil for initialisers), so its
+	// parameters can be followed back to the callers.
+	ConstFn map[string]*Func
+	// HTTP clients held in fields and their base URL expression (_http.BaseAddress = ...).
+	ClientBase map[string]string
+}
+
+// Flow: Targets = an expression using Uses, after the first At calls.
+type Flow struct {
+	At      int
+	Targets []string
+	Uses    []string
+}
+
+// New is an object construction: new T(args) { Member = value }.
+type New struct {
+	Type string
+	Args []string
+	Init map[string]string
 }
 
 // Access is obj.field inside a function (order.total, self.repo).
@@ -64,6 +85,9 @@ type Func struct {
 	Params     []string          // parameter names in order (without self/this)
 	Consts     map[string]string // local variables -> the expression assigned
 	Accesses   []Access          // member reads/writes on variables and fields
+	Returns    []string          // expressions returned
+	News       []New             // objects constructed
+	Flows      []Flow            // assignments, in order, for dataflow between calls
 	Creates    []string          // types constructed (new Order(...), Order(...))
 	Calls      []*Call
 	Loops      []Cost // cost multiplier inside each loop body
@@ -90,4 +114,10 @@ type Call struct {
 	// Id of the return statement the call is part of (0 if none). Recursive calls
 	// returned from different statements are alternatives: only one runs.
 	ReturnID uintptr
+	// Dataflow, for step dependencies between calls:
+	Uses     []string // variables read by the receiver and arguments
+	CondUses []string // variables in the conditions of the branches around the call
+	Assigns  []string // variables the result is assigned to
+	Parent   *Call    // the call this one is an argument of (its result feeds the parent)
+	Group    string   // calls started together (Promise.all, gather, WhenAll)
 }

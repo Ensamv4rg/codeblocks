@@ -421,3 +421,115 @@ html:not([data-theme='legacy']) .chip.active {
   box-shadow: 0 4px 14px -8px color-mix(in srgb, var(--accent) 70%, transparent);
 }
 html[data-mode='light']:not([data-theme='legacy']) .edge-halo { opacity: 0.09; }
+
+/* ===================================================================== */
+/* TVA: case files, amber CRTs and sacred timelines                      */
+/* ===================================================================== */
+
+@keyframes cb-flow-20 { to { stroke-dashoffset: -20; } }
+
+html[data-theme='tva'] {
+  --tva-font: 'Bahnschrift SemiCondensed', 'Bahnschrift', 'DIN Condensed', 'Roboto Condensed', 'Arial Narrow', sans-serif;
+  --tva-mono: 'Consolas', 'Lucida Console', ui-monospace, monospace;
+  font-family: var(--tva-font);
+}
+html[data-theme='tva'] .react-flow {
+  --xy-background-color: transparent;
+  background:
+    radial-gradient(ellipse at 50% 40%, transparent 45%, color-mix(in srgb, black 45%, transparent) 100%),
+    radial-gradient(900px 600px at 20% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 65%),
+    var(--bg);
+}
+/* CRT scanlines over the map (static: no animation cost) */
+html[data-theme='tva'] .react-flow::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 4;
+  background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.13) 0 1px, transparent 1px 3px);
+}
+html[data-theme='tva'][data-mode='light'] .react-flow::after { background: repeating-linear-gradient(to bottom, rgba(92, 52, 18, 0.05) 0 1px, transparent 1px 4px); }
+
+html[data-theme='tva'] .topbar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-3) 90%, var(--accent) 10%), var(--bg-2));
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+}
+html[data-theme='tva'] .brand span, html[data-theme='tva'] .graph-title {
+  text-transform: uppercase; letter-spacing: 0.12em; font-weight: 700;
+}
+html[data-theme='tva'][data-mode='dark'] .brand span { color: var(--accent-2); text-shadow: 0 0 10px color-mix(in srgb, var(--accent) 60%, transparent); }
+html[data-theme='tva'] .btn, html[data-theme='tva'] .seg, html[data-theme='tva'] .seg button,
+html[data-theme='tva'] .chip, html[data-theme='tva'] .modal, html[data-theme='tva'] .popover, html[data-theme='tva'] .theme-card {
+  border-radius: 5px;
+}
+html[data-theme='tva'] .btn, html[data-theme='tva'] .seg button, html[data-theme='tva'] .chip {
+  text-transform: uppercase; letter-spacing: 0.06em; font-size: 12px;
+}
+html[data-theme='tva'] .panel section {
+  border-radius: 8px; border-top: 3px solid color-mix(in srgb, var(--accent) 70%, transparent);
+}
+html[data-theme='tva'] .panel h3 { letter-spacing: 0.16em; color: var(--accent); }
+html[data-theme='tva'] .big, html[data-theme='tva'] .metrics, html[data-theme='tva'] .kv, html[data-theme='tva'] .edge-label { font-family: var(--tva-mono); }
+html[data-theme='tva'][data-mode='dark'] .big { color: var(--accent-2); text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+/* Case-file cards with a folder tab */
+html[data-theme='tva'] .card {
+  border-radius: 9px; padding: 12px 12px 10px;
+  background: linear-gradient(180deg, var(--bg-3), var(--bg-2));
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 2px 0 color-mix(in srgb, black 30%, transparent), 0 16px 28px -18px var(--shadow);
+}
+html[data-theme='tva'] .card::before {
+  content: ''; position: absolute; top: -7px; left: 14px; width: 58px; height: 8px; border-radius: 6px 6px 0 0;
+  background: var(--sc); box-shadow: 0 0 10px color-mix(in srgb, var(--sc) 60%, transparent);
+}
+html[data-theme='tva'] .card-name { text-transform: uppercase; letter-spacing: 0.06em; }
+html[data-theme='tva'][data-mode='dark'] .card-name { color: var(--accent-2); }
+html[data-theme='tva'] .kind-tag { border-radius: 3px; letter-spacing: 0.1em; border: 1px solid currentColor; background: transparent; }
+html[data-theme='tva'] .orb { box-shadow: 0 0 8px var(--sc), 0 0 2px var(--sc); }
+html[data-theme='tva'] .util-fill { background: repeating-linear-gradient(90deg, var(--accent) 0 5px, transparent 5px 7px); }
+/* Stamps */
+html[data-theme='tva'] .card.status-bad::after,
+html[data-theme='tva'] .card.status-down::after {
+  position: absolute; bottom: 24px; right: 10px; transform: rotate(-8deg); pointer-events: none;
+  font: 700 9.5px/1 var(--tva-font); letter-spacing: 0.14em; padding: 3px 6px; border-radius: 3px;
+  color: var(--bad); border: 1.5px solid var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent);
+}
+html[data-theme='tva'] .card.status-bad::after { content: 'NEXUS EVENT'; }
+html[data-theme='tva'] .card.status-down::after { content: 'PRUNED'; }
+html[data-theme='tva'] .card.status-down { opacity: 0.65; filter: sepia(0.6); }
+html[data-theme='tva'] .card.status-down .badge-down { display: none; }
+html[data-theme='tva'] .card.status-bad { border-color: color-mix(in srgb, var(--bad) 60%, transparent); box-shadow: 0 0 26px -8px var(--bad); }
+html[data-theme='tva'] .card.collapsed-group {
+  box-shadow: 5px 5px 0 -1px var(--bg-2), 5px 5px 0 0 var(--line-strong), 0 16px 28px -18px var(--shadow);
+}
+/* TemPad door: a segmented ring of light */
+html[data-theme='tva'] .card.selected { border-color: var(--halo); }
+html[data-theme='tva'] .lasso {
+  display: block; position: absolute; inset: -8px; border-radius: 16px; padding: 3px; pointer-events: none;
+  background: repeating-conic-gradient(from var(--cb-spin), var(--halo) 0deg 7deg, transparent 7deg 15deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  filter: drop-shadow(0 0 6px var(--halo));
+}
+html[data-fx='full'][data-theme='tva'] .lasso { animation: cb-lasso 6s linear infinite; }
+
+/* Departments */
+html[data-theme='tva'] .group-box {
+  border-radius: 12px; border: 1px solid var(--line-strong);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, transparent), var(--group-tint) 90px);
+}
+html[data-theme='tva'] .group-box .group-head {
+  border-bottom: 1px dashed var(--line-strong); background: color-mix(in srgb, var(--accent) 7%, transparent); border-radius: 12px 12px 0 0;
+}
+html[data-theme='tva'] .group-name { text-transform: uppercase; letter-spacing: 0.14em; font-size: 13px; }
+html[data-theme='tva'] .group-box.selected { border-color: var(--halo); box-shadow: 0 0 30px -12px var(--halo); }
+
+/* Timelines */
+html[data-theme='tva'] .edge-halo { opacity: 0.2; }
+html[data-theme='tva'][data-mode='light'] .edge-halo { opacity: 0.1; }
+html[data-theme='tva'] .edge-flow { stroke-dasharray: 2 18; animation-name: cb-flow-20; }
+html[data-theme='tva'] .edge-flow.s-ok { stroke: var(--accent-2); }
+html[data-theme='tva'][data-mode='light'] .edge-flow.s-ok { stroke: var(--accent); }
+html[data-theme='tva'] .edge-label {
+  border-radius: 3px; padding: 1px 6px; color: var(--accent-2); border: 1px solid var(--line-strong); background: var(--label-bg);
+}
+html[data-theme='tva'][data-mode='light'] .edge-label { color: var(--text-2); }
+html[data-theme='tva'] .comet-core { fill: #fff4d6; }

@@ -27,6 +27,28 @@ cd scanner && go run ./cmd/codeblocks-server -static ../dist   # http://127.0.0.
 
 During development, `npm run dev` proxies `/api` to the server on port 8090. Server flags cover limits: download size, number of files, scans per IP per hour, and the scan timeout. A `GITHUB_TOKEN` environment variable raises GitHub's rate limit; give it access to public repositories only, because anyone using the site can scan whatever it can read.
 
+### Sign in with GitHub
+
+People can sign in and pick from their repositories, private ones included, without copying tokens. This runs through a GitHub App, which only sees the repositories each user chooses, with read-only access to contents. To turn it on:
+
+1. Create a GitHub App at https://github.com/settings/apps/new with these settings:
+   - **Homepage URL:** your site, for example `https://codeblocks.example.com`
+   - **Callback URL:** `https://codeblocks.example.com/auth/github/callback`
+   - **Request user authorization (OAuth) during installation:** on
+   - **Webhook:** off
+   - **Repository permissions:** Contents: Read-only (Metadata: Read-only is added automatically)
+   - **Where can this GitHub App be installed:** any account
+2. On the app's page, copy the **Client ID**, generate a **client secret**, and note the app's URL name (the slug, from `github.com/apps/<slug>`).
+3. Put them in `/etc/codeblocks.env` on the server, then run `sudo systemctl restart codeblocks`:
+   ```
+   GITHUB_CLIENT_ID=...
+   GITHUB_CLIENT_SECRET=...
+   GITHUB_APP_SLUG=...
+   ```
+   `PUBLIC_URL` is set by the installer.
+
+User tokens are kept in server memory only and refreshed when they expire. A private scan can only be read by the session that started it.
+
 ## Deploy
 
 `deploy/deploy.sh` deploys to an Ubuntu server over SSH. It builds the viewer locally, uploads it with the server source, and runs `deploy/install.sh` there with sudo. The installer:
@@ -67,6 +89,7 @@ See [scanner/README.md](scanner/README.md) for what it recognises and its limits
 - **`?` complexity:** code whose complexity couldn't be proven, for example a loop bounded by data. It uses an assumed cost that you can override.
 - **Focus:** type a path, service, module or name in the box at the top left (several terms add up), or press **Focus here** on a node, to show just that part of the map, optionally with its direct neighbours. The rest of the system keeps simulating.
 - **Outages and restarts:** take something down and bring it back. While it's down, a share of failed requests ("Retry after outage") waits to come back. When it restarts it begins at reduced capacity ("Capacity when cold") and warms up over "Warm-up after restart". The **Events** list reports thundering herds (peak load against capacity), recovery times, and services still overloaded 60 s after restarting, which means retries and timeouts are keeping them saturated.
+- **Steps:** a function's panel lists its calls in order, which ones need another's result, which run in parallel, and how often each one runs right now. In the simulation, a call doesn't run when a call it depends on fails, and calls started together cost their slowest member, not the sum.
 - **Data models:** the layers button shows entities, DTOs and dataclasses. They carry no traffic, so they're hidden by default. Select one and pick the fields you'd change to see the **change impact**: the functions that read, write or create those fields, the ones that pass the model around, everything that calls them, and the entrypoints that can reach them. **Show only affected** narrows the map to that set, and **Simulate as broken** fails the directly affected code so you can watch the cascade.
 
 ## The model

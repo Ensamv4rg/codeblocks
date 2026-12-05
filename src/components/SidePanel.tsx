@@ -372,6 +372,7 @@ function NodeSection({ id }: { id: string }) {
         </div>
       )}
 
+      <StepsList id={id} />
       <ModelRefsList id={id} />
       {isGroup && (
         <div className="children">
@@ -388,6 +389,48 @@ function NodeSection({ id }: { id: string }) {
 }
 
 const REF_WORD: Record<string, string> = { reads: 'reads', writes: 'writes', creates: 'creates', uses: 'uses', has: 'contains' };
+
+/** For a function: its calls in order, what each one waits on, and how often it runs now. */
+function StepsList({ id }: { id: string }) {
+  const node = useApp((s) => s.tree.byId.get(id));
+  const byId = useApp((s) => s.tree.byId);
+  const edges = useApp((s) => s.snapshot?.edges);
+  const select = useApp((s) => s.select);
+  const edgeIdOf = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const e of useApp.getState().tree.edges) if (e.from === id) m.set(e.to, e.id);
+    return m;
+  }, [id]);
+  const steps = node?.steps;
+  if (!steps?.length) return null;
+  const nameOf = (to: string) => byId.get(to)?.name ?? to;
+  const groups = new Map<string, number>();
+  for (const s of steps) if (s.group) groups.set(s.group, (groups.get(s.group) ?? 0) + 1);
+  const groupNo = new Map([...groups.keys()].map((g, i) => [g, i + 1]));
+  return (
+    <div className="steps">
+      <div className="muted small">Steps</div>
+      <ol>
+        {steps.map((s) => {
+          const runP = edges?.[edgeIdOf.get(s.to) ?? '']?.runP;
+          return (
+            <li key={s.to} className={runP !== undefined && runP < 0.99 ? 'skipped' : ''}>
+              <button className="link" onClick={() => select({ type: 'node', id: s.to })}>{nameOf(s.to)}</button>
+              <span className="step-tags">
+                {s.group && (groups.get(s.group) ?? 0) > 1 && <span className="tag">parallel {groupNo.get(s.group)}</span>}
+                {s.conditional && <span className="tag">only sometimes</span>}
+                {runP !== undefined && runP < 0.99 && <span className="tag warn">runs {Math.round(runP * 100)}%</span>}
+              </span>
+              {s.after?.length ? (
+                <div className="muted small">needs the result of {s.after.map(nameOf).join(', ')}</div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
 
 /** For a function: the data models it touches. */
 function ModelRefsList({ id }: { id: string }) {

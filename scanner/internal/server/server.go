@@ -42,6 +42,7 @@ type Options struct {
 	ScansPerIP  int // per hour; cache hits don't count
 	JobTTL      time.Duration
 	TrustProxy  bool // take the client address from X-Forwarded-For when the peer is loopback
+	Auth        *GitHubAuth
 }
 
 type Server struct {
@@ -52,6 +53,8 @@ type Server struct {
 	byKey map[string]*Job // running public scans, to share them
 	queue chan *Job
 	rate  *rateLimiter
+	auth  *GitHubAuth
+	sess  *sessions
 }
 
 type Job struct {
@@ -69,6 +72,7 @@ type Job struct {
 	token    string
 	graph    []byte
 	finished time.Time
+	owner    string // session that started a private scan
 }
 
 func New(opt Options, gh *github.Client) *Server {
@@ -77,6 +81,16 @@ func New(opt Options, gh *github.Client) *Server {
 		jobs: map[string]*Job{}, byKey: map[string]*Job{},
 		queue: make(chan *Job, 64),
 		rate:  newRateLimiter(opt.ScansPerIP, time.Hour),
+		auth:  opt.Auth,
+		sess:  &sessions{m: map[string]*session{}},
+	}
+	if s.auth != nil {
+		if s.auth.Web == "" {
+			s.auth.Web = "https://github.com"
+		}
+		if s.auth.API == "" {
+			s.auth.API = "https://api.github.com"
+		}
 	}
 	for i := 0; i < max(1, opt.Workers); i++ {
 		go s.worker()
@@ -91,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("POST /api/scans", s.createScan)
+	s.authRoutes(mux)
 	mux.HandleFunc("GET /api/scans/{id}", s.getScan)
 	mux.HandleFunc("GET /api/scans/{id}/graph", s.getGraph)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +149,15 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := strings.TrimSpace(req.Token)
+	// Signed in with GitHub: use that access (repositories the user granted).
+	sess := s.session(r)
+	if sess != nil && !s.sameOrigin(r) {
+		writeErr(w, 403, "cross-site request refused")
+		return
+	}
+	if token == "" && sess != nil {
+		token = sess.currentToken()
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -167,6 +191,9 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := s.newJob(repo, token, "queued")
+	if repo.Private && sess != nil {
+		job.owner = sess.id
+	}
 	job.Message = "Waiting for a scanner"
 	if !repo.Private {
 		s.mu.Lock()
@@ -207,9 +234,18 @@ func (s *Server) lookup(id string) *Job {
 	return s.jobs[id]
 }
 
+// visible: a private scan started by a signed-in user is only theirs to read.
+func (s *Server) visible(r *http.Request, j *Job) bool {
+	if j.owner == "" {
+		return true
+	}
+	sess := s.session(r)
+	return sess != nil && sess.id == j.owner
+}
+
 func (s *Server) getScan(w http.ResponseWriter, r *http.Request) {
 	j := s.lookup(r.PathValue("id"))
-	if j == nil {
+	if j == nil || !s.visible(r, j) {
 		writeErr(w, 404, "scan not found (it may have expired)")
 		return
 	}
@@ -222,7 +258,7 @@ func (s *Server) getScan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getGraph(w http.ResponseWriter, r *http.Request) {
 	j := s.lookup(r.PathValue("id"))
-	if j == nil {
+	if j == nil || !s.visible(r, j) {
 		writeErr(w, 404, "scan not found (it may have expired)")
 		return
 	}
@@ -356,6 +392,13 @@ func (s *Server) janitor() {
 		}
 		s.mu.Unlock()
 		s.rate.sweep()
+		s.sess.mu.Lock()
+		for id, ss := range s.sess.m {
+			if time.Since(ss.seen) > sessionTTL {
+				delete(s.sess.m, id)
+			}
+		}
+		s.sess.mu.Unlock()
 	}
 }
 
@@ -442,7 +485,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; worker-src 'self' blob:; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; worker-src 'self' blob:; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }

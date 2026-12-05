@@ -28,6 +28,7 @@ func File(p *ts.Parser, f *ir.File, src []byte) error {
 	}
 	f.Consts = map[string]string{}
 	f.MemberAssigns = map[string][]string{}
+	f.ClientBase = map[string]string{}
 	w.children(tree.RootNode(), ctx{mult: ir.O1})
 	return nil
 }
@@ -46,6 +47,11 @@ type ctx struct {
 	fallback bool
 	ret      uintptr // enclosing return statement
 	cond     bool    // inside a branch that may not run
+	// dataflow
+	assignTo []string // the result of calls here is assigned to these variables
+	condUses []string // variables in the enclosing branch conditions
+	outer    *ir.Call // the call whose arguments we're in
+	group    string   // inside Promise.all / gather / WhenAll
 }
 
 func (w *walker) text(n *ts.Node) string {
@@ -83,6 +89,15 @@ func (w *walker) children(n *ts.Node, c ctx) {
 func (w *walker) visit(n *ts.Node, c ctx) {
 	k := n.Kind()
 	sp := w.sp
+	// x = <value>: calls in the value assign their result to x (dataflow between calls).
+	if c.fn != nil {
+		if targets, value := w.assignTargets(n); len(targets) > 0 {
+			c.assignTo = targets
+			fn := c.fn
+			uses := identsOf(w.text(value))
+			defer func() { fn.Flows = append(fn.Flows, ir.Flow{At: len(fn.Calls), Targets: targets, Uses: uses}) }()
+		}
+	}
 	switch {
 	case sp.skip[k]:
 		return
@@ -121,6 +136,22 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 			}
 			if typ := normType(w.text(t)); typ != "" {
 				c.fn.Creates = append(c.fn.Creates, typ)
+				nw := ir.New{Type: typ, Init: map[string]string{}}
+				for _, a := range w.argNodes(n.ChildByFieldName("arguments")) {
+					nw.Args = append(nw.Args, w.text(a))
+				}
+				for _, ch := range named(n) {
+					if ch.Kind() == "initializer_expression" || ch.Kind() == "object" {
+						for _, as := range named(ch) {
+							if l, r := as.ChildByFieldName("left"), as.ChildByFieldName("right"); l != nil && r != nil {
+								nw.Init[w.text(l)] = w.text(r)
+							}
+						}
+					}
+				}
+				if len(c.fn.News) < 50 {
+					c.fn.News = append(c.fn.News, nw)
+				}
 			}
 		}
 		w.children(n, c)
@@ -132,12 +163,17 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 		w.visitTry(n, c)
 		return
 	case branchKinds[k] && c.fn != nil:
-		// The condition always runs; the branches may not.
+		// The condition always runs; the branches may not, and depend on what it reads.
 		condNode := n.ChildByFieldName("condition")
+		var condUses []string
+		if condNode != nil {
+			condUses = identsOf(w.text(condNode))
+		}
 		for _, ch := range named(n) {
 			inner := c
 			if condNode == nil || ch.Id() != condNode.Id() {
 				inner.cond = true
+				inner.condUses = append(append([]string{}, c.condUses...), condUses...)
 			}
 			w.visit(ch, inner)
 		}
@@ -145,6 +181,11 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 	case sp.decorator[k], k == "modifiers":
 		return // collected by the definition they belong to
 	case k == "return_statement" && c.fn != nil:
+		if len(c.fn.Returns) < 4 {
+			if r := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(w.text(n)), "return"), ";")); r != "" {
+				c.fn.Returns = append(c.fn.Returns, r)
+			}
+		}
 		inner := c
 		inner.ret = n.Id()
 		w.children(n, inner)
@@ -161,6 +202,9 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 		typ := w.text(n.ChildByFieldName("type"))
 		c.class.Fields[name] = normType(typ)
 		w.addField(c.class, name, typ)
+		if r := n.ChildByFieldName("right"); r != nil {
+			setOnce(c.class.Consts, name, w.text(r)) // api_base: str = "https://..."
+		}
 	case sp.localDecl[k]:
 		w.recordLocal(n, c)
 		if w.visitLocal(n, c) {
@@ -210,7 +254,7 @@ func (w *walker) visitClass(n *ts.Node, c ctx, iface bool) {
 		w.children(n, c)
 		return
 	}
-	cl := &ir.Class{Name: lastSegment(name), Line: line(n), Fields: map[string]string{}, Interface: iface, Consts: map[string]string{}, FieldRaw: map[string]string{}}
+	cl := &ir.Class{Name: lastSegment(name), Line: line(n), Fields: map[string]string{}, Interface: iface, Consts: map[string]string{}, FieldRaw: map[string]string{}, ConstFn: map[string]*ir.Func{}, ClientBase: map[string]string{}}
 	cl.Decorators = append(w.takeDecorators(), w.ownDecorators(n)...)
 	for _, ch := range named(n) {
 		if w.sp.heritage[ch.Kind()] {
@@ -276,7 +320,7 @@ func (w *walker) visitFunc(n *ts.Node, c ctx) {
 	if owner != "" { // C++ out-of-line definition: void Foo::bar() {}
 		className = owner
 		if !w.hasClass(owner) {
-			w.f.Classes = append(w.f.Classes, &ir.Class{Name: owner, Line: line(n), Fields: map[string]string{}, Consts: map[string]string{}, FieldRaw: map[string]string{}})
+			w.f.Classes = append(w.f.Classes, &ir.Class{Name: owner, Line: line(n), Fields: map[string]string{}, Consts: map[string]string{}, FieldRaw: map[string]string{}, ConstFn: map[string]*ir.Func{}, ClientBase: map[string]string{}})
 		}
 	}
 	if c.fn != nil && c.class == nil && owner == "" {
@@ -767,6 +811,11 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 			Name: name, Recv: normRecv(recv), Mult: c.mult, Fallback: c.fallback, Line: line(n), ReturnID: c.ret,
 			Conditional: c.cond,
 			AllText:     w.text(args),
+			Uses:        identsOf(recv + " " + w.text(args)),
+			CondUses:    c.condUses,
+			Assigns:     c.assignTo,
+			Parent:      c.outer,
+			Group:       c.group,
 		}
 		for _, a := range argNodes {
 			call.Args = append(call.Args, w.text(a))
@@ -785,6 +834,12 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 	}
 
 	inner := c
+	if c.fn != nil && name != "" {
+		inner.outer = c.fn.Calls[len(c.fn.Calls)-1]
+		if gatherNames[name] {
+			inner.group = fmt.Sprintf("g%d", line(n)*1000+int(n.StartPosition().Column))
+		}
+	}
 	if f, ok := iterMethods[name]; ok && c.fn != nil {
 		for _, a := range argNodes {
 			if w.sp.lambda[a.Kind()] {
@@ -1034,15 +1089,34 @@ func (w *walker) recordAssign(n *ts.Node, c ctx) {
 		return
 	}
 	name := lastSegment(lt)
+	// An HTTP client's base URL: _http.BaseAddress = new Uri(x), client.defaults.baseURL = x
+	if baseNames[name] && strings.Contains(lt, ".") {
+		parts := strings.Split(normRecv(lt), ".")
+		obj := parts[0]
+		if (obj == "self" || obj == "this") && len(parts) > 2 {
+			obj = parts[1]
+		}
+		if c.class != nil {
+			setOnce(c.class.ClientBase, obj, rt)
+		} else {
+			setOnce(w.f.ClientBase, obj, rt)
+		}
+	}
 	switch {
 	case (strings.HasPrefix(lt, "self.") || strings.HasPrefix(lt, "this.")) && c.class != nil:
 		setOnce(c.class.Consts, name, rt)
+		if _, ok := c.class.ConstFn[name]; !ok {
+			c.class.ConstFn[name] = c.fn
+		}
 	case left.Kind() == "identifier" && c.fn != nil:
 		setOnce(c.fn.Consts, lt, rt)
 		if c.class != nil {
 			// C#/Java: a bare field name assigned in a method or object initialiser.
 			if _, isField := c.class.Fields[lt]; isField {
 				setOnce(c.class.Consts, lt, rt)
+				if _, ok := c.class.ConstFn[lt]; !ok {
+					c.class.ConstFn[lt] = c.fn
+				}
 			}
 		}
 	case left.Kind() == "identifier" && c.class != nil:
@@ -1054,6 +1128,8 @@ func (w *walker) recordAssign(n *ts.Node, c ctx) {
 		w.f.MemberAssigns[name] = append(w.f.MemberAssigns[name], rt)
 	}
 }
+
+var baseNames = map[string]bool{"BaseAddress": true, "base_url": true, "baseURL": true, "baseUrl": true, "BaseUrl": true}
 
 func setOnce(m map[string]string, k, v string) {
 	if m == nil || k == "" {
@@ -1148,4 +1224,81 @@ func (w *walker) recordAccess(n *ts.Node, c ctx) {
 		}
 	}
 	c.fn.Accesses = append(c.fn.Accesses, ir.Access{Obj: o, Field: w.text(field), Write: write})
+}
+
+// ---- dataflow helpers ----
+
+var gatherNames = map[string]bool{
+	"all": true, "allSettled": true, "gather": true, "WhenAll": true, "WhenAny": true, "allOf": true,
+	"wait": true, "zip": true, "join_all": true, "race": true,
+}
+
+var identRootRe = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)`)
+
+var notVars = map[string]bool{
+	"await": true, "new": true, "return": true, "true": true, "false": true, "null": true, "None": true, "True": true,
+	"False": true, "this": true, "self": true, "nil": true, "undefined": true, "var": true, "let": true, "const": true,
+	"if": true, "else": true, "for": true, "in": true, "of": true, "and": true, "or": true, "not": true, "is": true,
+	"typeof": true, "async": true, "lambda": true, "f": true,
+}
+
+// identsOf: the root variable names an expression reads (a.b.c -> a; self.x -> self.x).
+func identsOf(s string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range identRootRe.FindAllStringSubmatchIndex(s, -1) {
+		id := s[m[2]:m[3]]
+		if notVars[id] {
+			if (id == "self" || id == "this") && m[3] < len(s) && s[m[3]] == '.' {
+				if f := regexp.MustCompile(`^\.([A-Za-z_$][\w$]*)`).FindStringSubmatch(s[m[3]:]); f != nil {
+					id = id + "." + f[1]
+				} else {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// assignTargets: for x = v, const x = v, var (a, b) = v, a, b = v, self.x = v: the targets and the value node.
+func (w *walker) assignTargets(n *ts.Node) ([]string, *ts.Node) {
+	var left, value *ts.Node
+	switch n.Kind() {
+	case "assignment", "assignment_expression", "augmented_assignment":
+		left, value = n.ChildByFieldName("left"), n.ChildByFieldName("right")
+	case "variable_declarator", "init_declarator":
+		value = n.ChildByFieldName("value")
+		left = n.ChildByFieldName("name")
+		if left == nil {
+			left = n.ChildByFieldName("declarator")
+		}
+		if value == nil {
+			// C#: variable_declarator has the initialiser as its last child.
+			kids := named(n)
+			if len(kids) >= 2 {
+				left, value = kids[0], kids[len(kids)-1]
+			}
+		}
+	default:
+		return nil, nil
+	}
+	if left == nil || value == nil {
+		return nil, nil
+	}
+	lt := strings.TrimSpace(w.text(left))
+	if strings.HasPrefix(lt, "self.") || strings.HasPrefix(lt, "this.") {
+		return []string{normRecv(lt)}, value
+	}
+	var targets []string
+	for _, id := range identsOf(lt) {
+		targets = append(targets, id)
+	}
+	return targets, value
 }

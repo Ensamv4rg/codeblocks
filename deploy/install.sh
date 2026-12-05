@@ -86,8 +86,22 @@ if [ ! -f /etc/codeblocks.env ]; then
 # Use a fine-grained token with NO repository access (public repositories
 # only): anyone using this site can scan whatever this token can read.
 #GITHUB_TOKEN=
+#
+# Sign in with GitHub (see README, "Sign in with GitHub"): a GitHub App's
+# client ID and secret, and its URL name for the "choose repositories" link.
+#GITHUB_CLIENT_ID=
+#GITHUB_CLIENT_SECRET=
+#GITHUB_APP_SLUG=
 ENV
   chmod 600 /etc/codeblocks.env
+fi
+# The public address (for the sign-in callback); kept in step with --domain.
+if [ -n "$DOMAIN" ]; then
+  if grep -q '^PUBLIC_URL=' /etc/codeblocks.env; then
+    sed -i "s|^PUBLIC_URL=.*|PUBLIC_URL=https://$DOMAIN|" /etc/codeblocks.env
+  else
+    echo "PUBLIC_URL=https://$DOMAIN" >> /etc/codeblocks.env
+  fi
 fi
 
 # ---- service ----

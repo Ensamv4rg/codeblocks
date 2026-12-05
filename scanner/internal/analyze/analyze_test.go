@@ -367,3 +367,91 @@ func TestURLFromOptionsObject(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestURLChains(t *testing.T) {
+	g := scan(t, "../../testdata/chains")
+	names := map[string]string{}
+	for _, n := range g.Nodes {
+		names[n.ID] = n.Name
+	}
+	want := map[string]string{
+		// self.settings.api_base -> Settings dataclass default / from_env default
+		"air_client.search": "ext:booking.example-air.com",
+		// self._url(...) returns f"{self.base}/..." ; self.base from __init__ param api_url,
+		// passed as settings.chat_api_url at the call site
+		"chat.send": "ext:chat.example.com",
+		// relative path on a typed HttpClient registered with AddHttpClient<GeoClient> + appsettings
+		"GeoClient.Lookup": "ext:geo.example.net",
+		// axios instance with a baseURL from an env var
+		"api.pay": "ext:cfg:vite_payments_url",
+	}
+	for from, to := range want {
+		var got []string
+		ok := false
+		for _, e := range g.Edges {
+			if strings.HasSuffix(e.From, from) && e.Kind == "http" {
+				got = append(got, e.To)
+				ok = ok || e.To == to
+			}
+		}
+		if !ok {
+			t.Errorf("%s: want a link to %s, got %v", from, to, got)
+		}
+	}
+	for id := range names {
+		if strings.Contains(id, "decoy") {
+			t.Errorf("a model's URL field was taken for a call's destination: %s", id)
+		}
+	}
+}
+
+func TestSteps(t *testing.T) {
+	g := scan(t, "../../testdata/steps")
+	stepsOf := func(suffix string) map[string]graph.Step {
+		n := nodeBySuffix(t, g, suffix)
+		out := map[string]graph.Step{}
+		for _, s := range n.Steps {
+			out[s.To[strings.LastIndexAny(s.To, "./")+1:]] = s
+		}
+		return out
+	}
+	short := func(ids []string) string {
+		var out []string
+		for _, id := range ids {
+			out = append(out, id[strings.LastIndexAny(id, "./")+1:])
+		}
+		return strings.Join(out, ",")
+	}
+
+	py := stepsOf("flow.checkout")
+	want := map[string]string{"get_token": "", "quote": "get_token", "check_fraud": "get_token,quote", "charge": "get_token,quote", "notify": ""}
+	for to, after := range want {
+		s, ok := py[to]
+		if !ok {
+			t.Errorf("checkout: missing step %s (have %v)", to, py)
+			continue
+		}
+		if got := short(s.After); got != after {
+			t.Errorf("checkout: %s after %q, want %q", to, got, after)
+		}
+	}
+	if !py["check_fraud"].Conditional {
+		t.Error("check_fraud runs only when total > 100")
+	}
+
+	ts := stepsOf("page.load")
+	if ts["getUser"].Group == "" || ts["getUser"].Group != ts["getOrders"].Group {
+		t.Errorf("getUser and getOrders run in parallel: %+v", ts)
+	}
+	if got := short(ts["save"].After); got != "getOrders,getUser" && got != "getUser,getOrders" {
+		t.Errorf("save needs both results, after = %q", got)
+	}
+
+	cs := stepsOf("Report.Build")
+	if cs["A"].Group == "" || cs["A"].Group != cs["B"].Group {
+		t.Errorf("A and B are awaited together: %+v", cs)
+	}
+	if got := short(cs["Upload"].After); got != "A,B" {
+		t.Errorf("Upload needs A and B, after = %q", got)
+	}
+}

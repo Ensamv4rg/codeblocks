@@ -101,6 +101,7 @@ export class Simulator {
   private events: SimEvent[] = [];
   private names = new Map<string, string>();
   private leavesUnder = new Map<string, string[]>();
+  private steps = new Map<string, Map<string, { after: string[]; group?: string }>>();
 
   params: SimParams;
   nodeOv: Record<string, NodeOverride> = {};
@@ -128,7 +129,12 @@ export class Simulator {
     for (const ep of graph.entrypoints) {
       this.entryRps.set(ep.target, (this.entryRps.get(ep.target) ?? 0) + ep.rps);
     }
-    for (const n of graph.nodes) this.names.set(n.id, n.name);
+    for (const n of graph.nodes) {
+      this.names.set(n.id, n.name);
+      if (n.steps?.length) {
+        this.steps.set(n.id, new Map(n.steps.map((s) => [s.to, { after: s.after ?? [], group: s.group }])));
+      }
+    }
     for (const leaf of this.leaves) {
       for (const id of [leaf.id, ...(this.ancestors.get(leaf.id) ?? [])]) {
         if (!this.leavesUnder.has(id)) this.leavesUnder.set(id, []);
@@ -253,7 +259,8 @@ export class Simulator {
     for (const e of this.edges) {
       const calls = callsPer(e, params.n);
       const attempts = PE[e.id]?.attempts ?? 1;
-      arr[e.to] = Math.min(1e7, (arr[e.to] ?? 0) + (P[e.from]?.served ?? 0) * calls * attempts);
+      const runP = PE[e.id]?.runP ?? 1;
+      arr[e.to] = Math.min(1e7, (arr[e.to] ?? 0) + (P[e.from]?.served ?? 0) * calls * attempts * runP);
     }
 
     const N: Record<string, NodeMetrics> = {};
@@ -291,10 +298,14 @@ export class Simulator {
       let downstreamMs = 0;
       let success = 1;
       let degraded = false;
+      const calls: {
+        e: NEdge; calls: number; callLat: number; pTimeout: number; attempts: number;
+        pFinal: number; perAttempt: number; sync: boolean; fallback: boolean; childErr: number;
+      }[] = [];
       for (const e of this.out.get(id) ?? []) {
         const child = P[e.to];
         const eo = this.edgeOv[e.id] ?? {};
-        const calls = callsPer(e, params.n);
+        const nCalls = callsPer(e, params.n);
         const callLat = (child?.latencyMs ?? 0) + (eo.extraMs ?? 0);
         const timeout = eo.timeoutMs ?? e.timeoutMs ?? 0;
         // Assume roughly exponential latency: P(call takes longer than the timeout).
@@ -310,24 +321,42 @@ export class Simulator {
           pk *= pFailAttempt;
         }
         const pFinal = pk;
+        const perAttempt = timeout > 0 ? (1 - pTimeout) * Math.min(callLat, timeout) + pTimeout * timeout : callLat;
+        calls.push({
+          e, calls: nCalls, callLat, pTimeout, attempts, pFinal, perAttempt, sync,
+          fallback: !!(eo.fallback ?? e.fallback), childErr: child?.err ?? 0,
+        });
+      }
 
-        if (sync) {
-          const perAttempt = timeout > 0 ? (1 - pTimeout) * Math.min(callLat, timeout) + pTimeout * timeout : callLat;
-          downstreamMs += calls * perAttempt * attempts;
-          if (eo.fallback ?? e.fallback) {
-            if (pFinal > 0.01) degraded = true;
+      // Steps: a call runs only if the calls it needs a result from succeeded,
+      // and calls started together overlap (their group costs its slowest call).
+      const info = this.steps.get(id);
+      const failOf = new Map<string, number>();
+      for (const c of calls) if (c.sync && !c.fallback) failOf.set(c.e.to, Math.max(failOf.get(c.e.to) ?? 0, c.pFinal));
+      const groups = new Map<string, number>();
+      for (const c of calls) {
+        const step = info?.get(c.e.to);
+        const runP = step ? step.after.reduce((acc, a) => acc * (1 - (failOf.get(a) ?? 0)), 1) : 1;
+        if (c.sync) {
+          const lat = runP * c.calls * c.perAttempt * c.attempts;
+          if (step?.group) groups.set(step.group, Math.max(groups.get(step.group) ?? 0, lat));
+          else downstreamMs += lat;
+          if (c.fallback) {
+            if (runP * c.pFinal > 0.01) degraded = true;
           } else {
-            success *= Math.pow(1 - pFinal, calls);
+            success *= Math.pow(1 - runP * c.pFinal, c.calls);
           }
         }
-        E[e.id] = {
-          rps: (down ? 0 : (P[id]?.served ?? lambda)) * calls * attempts,
-          latencyMs: callLat,
-          pTimeout,
-          pFail: sync ? pFinal : child?.err ?? 0,
-          attempts,
+        E[c.e.id] = {
+          rps: (down ? 0 : (P[id]?.served ?? lambda)) * c.calls * c.attempts * runP,
+          latencyMs: c.callLat,
+          pTimeout: c.pTimeout,
+          pFail: c.sync ? c.pFinal : c.childErr,
+          attempts: c.attempts,
+          runP,
         };
       }
+      for (const g of groups.values()) downstreamMs += g;
 
       if (down) {
         // Requests failing now; some will be retried when it comes back.

@@ -2,7 +2,7 @@
 // variables on <html>, and the decoration lives in themes.css under
 // [data-theme=...]. "legacy" is the original look.
 
-export type ThemeId = 'aurora' | 'blueprint' | 'circuit' | 'legacy';
+export type ThemeId = 'aurora' | 'blueprint' | 'circuit' | 'tva' | 'legacy';
 export type ModeSetting = 'dark' | 'light' | 'system';
 export type Mode = 'dark' | 'light';
 export type EffectsSetting = 'auto' | 'full' | 'lite' | 'off';
@@ -71,6 +71,7 @@ export const THEMES: ThemeMeta[] = [
   { id: 'aurora', name: 'Aurora', blurb: 'Glass, glow and flowing light', edge: 'bezier', background: 'dots', particle: 'comet', fancy: true },
   { id: 'blueprint', name: 'Blueprint', blurb: 'An engineering drawing', edge: 'bezier', background: 'grid', particle: 'tick', fancy: true },
   { id: 'circuit', name: 'Circuit', blurb: 'Chips, traces and electrons', edge: 'smoothstep', background: 'cross', particle: 'pulse', fancy: true },
+  { id: 'tva', name: 'TVA', blurb: 'Sacred timelines, amber CRTs', edge: 'bezier', background: 'grid', particle: 'comet', fancy: true },
   { id: 'legacy', name: 'Legacy', blurb: 'The original look', edge: 'bezier', background: 'dots', particle: 'dot', fancy: false },
 ];
 
@@ -84,6 +85,36 @@ const kindsLight = {
 };
 
 export const PALETTES: Record<ThemeId, Record<Mode, Tokens>> = {
+  tva: {
+    dark: {
+      bg: '#120c07', bg2: '#1d140c', bg3: '#271b10', line: 'rgba(242, 170, 76, 0.16)', lineStrong: 'rgba(242, 170, 76, 0.36)',
+      text: '#f6e3c4', text2: '#e2c79c', muted: '#b08d5f', accent: '#ff8a1f', accent2: '#ffc34d',
+      ok: '#a6d45f', warn: '#ffb000', bad: '#ff4f3a', down: '#7a3b2b', idle: '#6b5236', link: '#6a4a29',
+      halo: '#ffd27a', track: 'rgba(242, 170, 76, 0.18)', utilTrack: 'rgba(242, 170, 76, 0.12)', toggleThumb: '#f6e3c4',
+      primaryBg: 'linear-gradient(135deg, #ff8a1f, #c4581a)', primaryBorder: 'transparent', primaryText: '#1a0f06',
+      labelBg: 'rgba(29, 20, 12, 0.92)', glass: 'rgba(29, 20, 12, 0.94)', shadow: 'rgba(0, 0, 0, 0.6)',
+      grid: 'rgba(242, 170, 76, 0.05)', gridMajor: 'rgba(242, 170, 76, 0.11)', mask: 'rgba(18, 12, 7, 0.75)',
+      backdrop: 'rgba(10, 6, 3, 0.6)', stripe: 'rgba(255, 79, 58, 0.1)',
+      groupTint: 'rgba(255, 138, 31, 0.04)', groupTint2: 'rgba(255, 195, 77, 0.03)',
+      killedTint: 'rgba(255, 79, 58, 0.08)', boxMini: 'rgba(255, 138, 31, 0.14)',
+      service: '#ffb347', module: '#e2a76f', function: '#ffd27a', datastore: '#a6d45f',
+      external: '#ff7b5c', queue: '#f2d06b', client: '#c9a77c',
+    },
+    light: {
+      bg: '#efe2c6', bg2: '#f8efdc', bg3: '#e8d7b4', line: 'rgba(92, 52, 18, 0.2)', lineStrong: 'rgba(92, 52, 18, 0.42)',
+      text: '#3a2412', text2: '#5a3a1e', muted: '#80603e', accent: '#d9631a', accent2: '#b8860b',
+      ok: '#5f8a2a', warn: '#b8740a', bad: '#c4321e', down: '#a6756a', idle: '#b09a7a', link: '#c4a57c',
+      halo: '#e08a00', track: 'rgba(92, 52, 18, 0.16)', utilTrack: 'rgba(92, 52, 18, 0.1)', toggleThumb: '#fff8ea',
+      primaryBg: 'linear-gradient(135deg, #e0701f, #b8501a)', primaryBorder: 'transparent', primaryText: '#fff8ea',
+      labelBg: 'rgba(248, 239, 220, 0.95)', glass: 'rgba(248, 239, 220, 0.96)', shadow: 'rgba(60, 35, 10, 0.18)',
+      grid: 'rgba(92, 52, 18, 0.07)', gridMajor: 'rgba(92, 52, 18, 0.14)', mask: 'rgba(239, 226, 198, 0.75)',
+      backdrop: 'rgba(40, 24, 8, 0.3)', stripe: 'rgba(196, 50, 30, 0.08)',
+      groupTint: 'rgba(217, 99, 26, 0.04)', groupTint2: 'rgba(184, 134, 11, 0.04)',
+      killedTint: 'rgba(196, 50, 30, 0.07)', boxMini: 'rgba(217, 99, 26, 0.14)',
+      service: '#b8501a', module: '#8a5a2b', function: '#9a6b00', datastore: '#5f8a2a',
+      external: '#c4321e', queue: '#8a7300', client: '#80603e',
+    },
+  },
   legacy: {
     dark: {
       bg: '#0b0e14', bg2: '#11151e', bg3: '#171c27', line: '#242b3a', lineStrong: '#39425a',

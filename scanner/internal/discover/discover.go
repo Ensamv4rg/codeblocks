@@ -29,6 +29,9 @@ type Service struct {
 }
 
 type Options struct {
+	// If set, receives the paths of source files that could not be read
+	// (permissions, OneDrive/iCloud online-only placeholders...).
+	Unreadable *[]string
 	// RootName names the service for files outside any manifest folder
 	// (default: the folder's name).
 	RootName     string
@@ -135,7 +138,10 @@ func Scan(root string, opt Options) ([]*Service, string, error) {
 		repoName = opt.RootName
 	}
 
-	files := parseAll(root, paths)
+	files, failed := parseAll(root, paths)
+	if opt.Unreadable != nil {
+		*opt.Unreadable = failed
+	}
 
 	services := map[string]*Service{}
 	for _, f := range files {
@@ -205,9 +211,11 @@ func readConfig(root, dir string) string {
 	return b.String()
 }
 
-func parseAll(root string, paths []string) []*ir.File {
+func parseAll(root string, paths []string) ([]*ir.File, []string) {
 	jobs := make(chan string)
 	results := make(chan *ir.File)
+	var mu sync.Mutex
+	var failed []string
 	var wg sync.WaitGroup
 	for i := 0; i < runtime.NumCPU(); i++ {
 		wg.Add(1)
@@ -218,6 +226,10 @@ func parseAll(root string, paths []string) []*ir.File {
 			for path := range jobs {
 				if f := parseOne(p, root, path); f != nil {
 					results <- f
+				} else {
+					mu.Lock()
+					failed = append(failed, path)
+					mu.Unlock()
 				}
 			}
 		}()
@@ -234,7 +246,8 @@ func parseAll(root string, paths []string) []*ir.File {
 	for f := range results {
 		files = append(files, f)
 	}
-	return files
+	sort.Strings(failed)
+	return files, failed
 }
 
 func parseOne(p *ts.Parser, root, path string) *ir.File {

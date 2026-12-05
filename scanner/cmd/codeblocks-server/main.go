@@ -40,6 +40,11 @@ func main() {
 			MaxDownload: *maxDL << 20, MaxFile: 1 << 20, MaxTotal: *maxTotal << 20, MaxFiles: *maxFiles,
 		},
 		ScansPerIP: *perIP, JobTTL: time.Hour, TrustProxy: *trustProxy,
+		// Sign in with GitHub (a GitHub App's OAuth credentials); off unless set.
+		Auth: &server.GitHubAuth{
+			ClientID: os.Getenv("GITHUB_CLIENT_ID"), ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
+			AppSlug: os.Getenv("GITHUB_APP_SLUG"), PublicURL: os.Getenv("PUBLIC_URL"),
+		},
 	}, gh)
 
 	hs := &http.Server{

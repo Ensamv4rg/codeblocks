@@ -65,3 +65,53 @@ export async function importRepo(
   if (!graph) throw new Error(`The server returned an invalid graph: ${errors.slice(0, 2).join(' ')}`);
   return { graph, job };
 }
+
+// ---- GitHub sign-in ----
+
+export interface ServerConfig {
+  githubLogin: boolean;
+  installUrl?: string;
+}
+
+export interface Me {
+  login: string;
+  name?: string;
+  avatar?: string;
+}
+
+export interface RepoItem {
+  fullName: string;
+  private: boolean;
+  description?: string;
+  defaultBranch: string;
+  language?: string;
+  pushedAt?: string;
+}
+
+export async function getConfig(): Promise<ServerConfig> {
+  try {
+    return await call<ServerConfig>('api/config');
+  } catch {
+    return { githubLogin: false };
+  }
+}
+
+export async function getMe(): Promise<Me | null> {
+  const res = await fetch('api/me', { credentials: 'same-origin' });
+  if (!res.ok) return null;
+  return (await res.json()) as Me;
+}
+
+export async function listRepos(): Promise<RepoItem[]> {
+  const res = await call<{ repos: RepoItem[] }>('api/github/repos', { credentials: 'same-origin' });
+  return res.repos;
+}
+
+export async function logout(): Promise<void> {
+  await fetch('auth/logout', { method: 'POST', credentials: 'same-origin' });
+}
+
+export function signInUrl(): string {
+  const back = location.pathname + location.search.replace(/[?&]import=1/, '');
+  return `auth/github/login?return=${encodeURIComponent(back)}`;
+}

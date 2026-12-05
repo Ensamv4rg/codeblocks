@@ -1,5 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { importRepo, type ScanJob } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getConfig, getMe, importRepo, listRepos, logout, signInUrl,
+  type Me, type RepoItem, type ScanJob, type ServerConfig,
+} from '../api';
+import { Icon } from './Icons';
 import { useApp } from '../state/store';
 
 const STEPS: Record<ScanJob['status'], string> = {
@@ -34,6 +38,26 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const [config, setConfig] = useState<ServerConfig | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
+  const [repos, setRepos] = useState<RepoItem[] | null>(null);
+  const [repoError, setRepoError] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+
+  useEffect(() => {
+    getConfig().then(async (cfg) => {
+      setConfig(cfg);
+      if (!cfg.githubLogin) return;
+      const who = await getMe();
+      setMe(who);
+      if (who) listRepos().then(setRepos, (e) => setRepoError((e as Error).message));
+    });
+  }, []);
+
+  const shown = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return (repos ?? []).filter((r) => !q || r.fullName.toLowerCase().includes(q)).slice(0, 200);
+  }, [repos, filter]);
 
   const run = async (r = repo, f = ref, t = token) => {
     if (!r.trim()) return;
@@ -78,6 +102,55 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
           The server downloads the repository's source, maps it and estimates the data flow. Nothing in it is run.
           Public repositories are cached per commit.
         </p>
+
+        {config?.githubLogin && !me && (
+          <div className="gh-signin">
+            <a className="btn primary gh-btn" href={signInUrl()}>
+              <Icon name="github" /> Sign in with GitHub
+            </a>
+            <span className="muted small">Pick from your repositories, private ones included. No tokens to copy: you choose which repositories codeblocks can read.</span>
+          </div>
+        )}
+        {me && (
+          <div className="gh-account">
+            <div className="gh-who">
+              {me.avatar && <img src={me.avatar} alt="" width={22} height={22} />}
+              <span>Signed in as <b>{me.login}</b></span>
+              <span className="spacer" />
+              <button type="button" className="link small" onClick={() => logout().then(() => { setMe(null); setRepos(null); })}>Sign out</button>
+            </div>
+            <input
+              className="gh-filter"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder={repos ? `Search ${repos.length} repositories…` : 'Loading your repositories…'}
+              disabled={busy}
+              spellCheck={false}
+            />
+            <ul className="gh-repos">
+              {shown.map((r) => (
+                <li key={r.fullName}>
+                  <button type="button" disabled={busy} onClick={() => { setRepo(r.fullName); run(r.fullName, '', ''); }}>
+                    <span className="gh-name">{r.fullName}</span>
+                    {r.private && <span className="tag">private</span>}
+                    {r.language && <span className="muted small">{r.language}</span>}
+                    {r.pushedAt && <span className="muted small gh-date">{new Date(r.pushedAt).toLocaleDateString()}</span>}
+                  </button>
+                </li>
+              ))}
+              {repos && repos.length === 0 && (
+                <li className="muted small gh-empty">No repositories shared with codeblocks yet.</li>
+              )}
+            </ul>
+            {repoError && <div className="form-error">{repoError}</div>}
+            {config?.installUrl && (
+              <a className="link small" href={config.installUrl} target="_blank" rel="noreferrer">
+                Choose which repositories codeblocks can read ↗
+              </a>
+            )}
+          </div>
+        )}
+        {me && <div className="muted small or-line">or enter any repository</div>}
         <label className="field">
           <span>Repository</span>
           <input

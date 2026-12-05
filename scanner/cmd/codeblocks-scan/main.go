@@ -44,7 +44,8 @@ func main() {
 	}
 
 	start := time.Now()
-	svcs, rootCfg, err := discover.Scan(root, discover.Options{IncludeTests: *tests, MaxFileBytes: *maxKB * 1024})
+	var unreadable []string
+	svcs, rootCfg, err := discover.Scan(root, discover.Options{IncludeTests: *tests, MaxFileBytes: *maxKB * 1024, Unreadable: &unreadable})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "codeblocks-scan:", err)
 		os.Exit(1)
@@ -61,6 +62,10 @@ func main() {
 	} else if err := os.WriteFile(*out, append(data, '\n'), 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, "codeblocks-scan:", err)
 		os.Exit(1)
+	}
+	if len(unreadable) > 0 {
+		fmt.Fprintf(os.Stderr, "codeblocks-scan: %d source files could not be read and were left out, e.g. %s\n", len(unreadable), unreadable[0])
+		fmt.Fprintln(os.Stderr, "  (OneDrive/iCloud online-only files must be downloaded first: \"Always keep on this device\", or check permissions)")
 	}
 	if *quiet {
 		return
