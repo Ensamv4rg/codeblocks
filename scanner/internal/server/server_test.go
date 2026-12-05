@@ -169,6 +169,11 @@ func TestScanPublicRepo(t *testing.T) {
 	if _, err := os.Stat(outside); err == nil {
 		t.Error("the symlink was followed")
 	}
+	for _, n := range g.Nodes {
+		if strings.HasPrefix(n.ID, "codeblocks-scan-") {
+			t.Errorf("a service is named after the temp folder: %s", n.ID)
+		}
+	}
 	if len(g.Entrypoints) != 1 {
 		t.Errorf("want the GET /items route as entrypoint, got %v", g.Entrypoints)
 	}

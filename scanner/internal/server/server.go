@@ -307,7 +307,7 @@ func (s *Server) run(j *Job) ([]byte, error) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		svcs, rootCfg, err := discover.Scan(dir, discover.Options{MaxFileBytes: s.opt.Limits.MaxFile})
+		svcs, rootCfg, err := discover.Scan(dir, discover.Options{MaxFileBytes: s.opt.Limits.MaxFile, RootName: j.repo.Name})
 		if err != nil {
 			done <- result{err: err}
 			return

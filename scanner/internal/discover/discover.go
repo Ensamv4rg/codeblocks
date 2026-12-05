@@ -29,6 +29,9 @@ type Service struct {
 }
 
 type Options struct {
+	// RootName names the service for files outside any manifest folder
+	// (default: the folder's name).
+	RootName     string
 	IncludeTests bool
 	MaxFileBytes int64
 }
@@ -127,6 +130,9 @@ func Scan(root string, opt Options) ([]*Service, string, error) {
 	}
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
 	repoName := filepath.Base(root)
+	if opt.RootName != "" {
+		repoName = opt.RootName
+	}
 
 	files := parseAll(root, paths)
 
