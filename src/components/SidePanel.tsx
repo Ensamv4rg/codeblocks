@@ -28,6 +28,7 @@ export function SidePanel() {
 
 function SimulationSection() {
   const params = useApp((s) => s.params);
+  const base = useApp((s) => s.baseParams);
   const setParams = useApp((s) => s.setParams);
   const running = useApp((s) => s.running);
   const setRunning = useApp((s) => s.setRunning);
@@ -53,7 +54,7 @@ function SimulationSection() {
         max={20}
         log
         format={(v) => `×${v}`}
-        modified={params.rpsMultiplier !== 1}
+        modified={params.rpsMultiplier !== base.rpsMultiplier}
         onChange={(v) => setParams({ rpsMultiplier: v })}
       />
       <Slider
@@ -63,7 +64,7 @@ function SimulationSection() {
         max={100000}
         log
         format={(v) => fmtRps(v)}
-        modified={params.n !== 200}
+        modified={params.n !== base.n}
         onChange={(v) => setParams({ n: v })}
       />
       <Slider
@@ -129,7 +130,10 @@ function ScenariosSection() {
   const active = useApp((s) => s.activeScenario);
   const apply = useApp((s) => s.applyScenario);
   const dirty = useApp(
-    (s) => Object.keys(s.nodeOverrides).length + Object.keys(s.edgeOverrides).length > 0 || s.params.rpsMultiplier !== 1 || s.params.n !== 200,
+    (s) =>
+      Object.keys(s.nodeOverrides).length + Object.keys(s.edgeOverrides).length > 0 ||
+      s.params.rpsMultiplier !== s.baseParams.rpsMultiplier ||
+      s.params.n !== s.baseParams.n,
   );
   return (
     <section>
@@ -322,6 +326,7 @@ function EdgeSection({ id }: { id: string }) {
               <span className="tag">{e.kind}</span>
               <span className="tag">{e.sync === false ? 'async' : 'sync'}</span>
               {(e.callsPerRequest ?? 1) !== 1 && <span className="tag">×{e.callsPerRequest} per request</span>}
+              {e.callsComplexity && <span className="tag warn">{e.callsComplexity} calls per request</span>}
               {e.confidence === 'maybe' && <span className="tag warn">maybe</span>}
             </div>
             {e.note && <p className="desc small">{e.note}</p>}

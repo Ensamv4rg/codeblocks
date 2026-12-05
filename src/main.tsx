@@ -11,6 +11,22 @@ const { graph, errors } = validateGraph(sample);
 if (!graph) throw new Error(`Sample graph is invalid: ${errors.join(' ')}`);
 useApp.getState().loadGraph(graph);
 
+// ?graph=<url> loads a graph.json from a URL instead of the built-in example.
+const url = new URLSearchParams(location.search).get('graph');
+if (url) {
+  fetch(url)
+    .then((r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    })
+    .then((raw) => {
+      const res = validateGraph(raw);
+      if (!res.graph) throw new Error(res.errors.slice(0, 3).join(' '));
+      useApp.getState().loadGraph(res.graph);
+    })
+    .catch((e) => alert(`Could not load ${url}: ${(e as Error).message}`));
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

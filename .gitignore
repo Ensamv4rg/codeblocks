@@ -4,3 +4,7 @@ dist
 .DS_Store
 .vite
 .claude
+
+# scanner build output
+scanner/codeblocks-scan
+scanner/*.exe

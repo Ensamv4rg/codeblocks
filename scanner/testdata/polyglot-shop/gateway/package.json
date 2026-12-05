@@ -1,0 +1,1 @@
+{ "name": "gateway", "dependencies": { "express": "^4.19.0", "axios": "^1.7.0", "ioredis": "^5.4.0" } }

@@ -1,0 +1,856 @@
+// Package extract walks a tree-sitter syntax tree and produces the
+// language-neutral ir.File: classes, functions, calls, loops, imports and
+// variable types. One generic walker serves every language; spec.go says
+// which node kinds play which role.
+package extract
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	ts "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Ensamv4rg/codeblocks/scanner/internal/ir"
+	"github.com/Ensamv4rg/codeblocks/scanner/internal/lang"
+)
+
+// File parses one source file into IR. The parser must already have the file's grammar set.
+func File(p *ts.Parser, f *ir.File, src []byte) error {
+	tree := p.Parse(src, nil)
+	if tree == nil {
+		return fmt.Errorf("parse failed")
+	}
+	defer tree.Close()
+	w := &walker{f: f, src: src, sp: specs[f.Lang]}
+	if f.Vars == nil {
+		f.Vars = map[string]string{}
+	}
+	w.children(tree.RootNode(), ctx{mult: ir.O1})
+	return nil
+}
+
+type walker struct {
+	f       *ir.File
+	src     []byte
+	sp      *spec
+	pending []string // decorators seen before the next definition
+}
+
+type ctx struct {
+	class    *ir.Class
+	fn       *ir.Func
+	mult     ir.Cost
+	fallback bool
+	ret      uintptr // enclosing return statement
+}
+
+func (w *walker) text(n *ts.Node) string {
+	if n == nil {
+		return ""
+	}
+	return n.Utf8Text(w.src)
+}
+
+func line(n *ts.Node) int { return int(n.StartPosition().Row) + 1 }
+
+func named(n *ts.Node) []*ts.Node {
+	if n == nil {
+		return nil
+	}
+	out := make([]*ts.Node, 0, n.NamedChildCount())
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c != nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (w *walker) children(n *ts.Node, c ctx) {
+	for _, ch := range named(n) {
+		if w.sp.decorator[ch.Kind()] && (w.f.Lang == lang.TypeScript || w.f.Lang == lang.JavaScript) {
+			w.pending = append(w.pending, w.text(ch))
+			continue
+		}
+		w.visit(ch, c)
+	}
+}
+
+func (w *walker) visit(n *ts.Node, c ctx) {
+	k := n.Kind()
+	sp := w.sp
+	switch {
+	case sp.skip[k]:
+		return
+	case k == "decorated_definition": // Python
+		for _, ch := range named(n) {
+			if ch.Kind() == "decorator" {
+				w.pending = append(w.pending, w.text(ch))
+			}
+		}
+		if def := n.ChildByFieldName("definition"); def != nil {
+			w.visit(def, c)
+		}
+		return
+	case sp.class[k] || sp.iface[k]:
+		w.visitClass(n, c, sp.iface[k])
+		return
+	case sp.fn[k]:
+		w.visitFunc(n, c)
+		return
+	case sp.lambda[k]:
+		// Anonymous functions run as part of their enclosing function.
+		w.takeDecorators()
+		w.children(n, c)
+		return
+	case sp.imports[k]:
+		w.visitImport(n)
+		return
+	case sp.call[k]:
+		w.visitCall(n, c)
+		return
+	case sp.newExpr[k]:
+		w.children(n, c)
+		return
+	case sp.forEach[k] || sp.forC[k] || sp.while[k] || sp.compr[k]:
+		w.visitLoop(n, c)
+		return
+	case sp.try[k]:
+		w.visitTry(n, c)
+		return
+	case sp.decorator[k], k == "modifiers":
+		return // collected by the definition they belong to
+	case k == "return_statement" && c.fn != nil:
+		inner := c
+		inner.ret = n.Id()
+		w.children(n, inner)
+		return
+	case sp.fieldDecl[k] && c.class != nil && c.fn == nil:
+		w.visitField(n, c)
+	case sp.localDecl[k]:
+		if w.visitLocal(n, c) {
+			return
+		}
+	case sp.assign[k]:
+		if w.visitAssign(n, c) {
+			return
+		}
+	}
+	w.children(n, c)
+}
+
+func (w *walker) takeDecorators() []string {
+	d := w.pending
+	w.pending = nil
+	return d
+}
+
+// ownDecorators collects annotations (Java) and attributes (C#) attached to a definition.
+func (w *walker) ownDecorators(n *ts.Node) []string {
+	var out []string
+	for _, ch := range named(n) {
+		switch {
+		case ch.Kind() == "modifiers":
+			for _, m := range named(ch) {
+				if w.sp.decorator[m.Kind()] {
+					out = append(out, w.text(m))
+				}
+			}
+		case w.sp.decorator[ch.Kind()]:
+			out = append(out, w.text(ch))
+		}
+	}
+	return out
+}
+
+func (w *walker) visitClass(n *ts.Node, c ctx, iface bool) {
+	name := w.text(n.ChildByFieldName("name"))
+	body := n.ChildByFieldName("body")
+	if name == "" || body == nil {
+		// Anonymous class or a forward declaration: just walk it.
+		w.takeDecorators()
+		w.children(n, c)
+		return
+	}
+	cl := &ir.Class{Name: lastSegment(name), Line: line(n), Fields: map[string]string{}, Interface: iface}
+	cl.Decorators = append(w.takeDecorators(), w.ownDecorators(n)...)
+	for _, ch := range named(n) {
+		if w.sp.heritage[ch.Kind()] {
+			cl.Bases = append(cl.Bases, w.typeNames(ch)...)
+		}
+	}
+	w.f.Classes = append(w.f.Classes, cl)
+	w.children(body, ctx{class: cl, mult: ir.O1})
+}
+
+// typeNames lists the type identifiers in a base-class clause, skipping generic arguments.
+func (w *walker) typeNames(n *ts.Node) []string {
+	var out []string
+	var rec func(*ts.Node)
+	rec = func(x *ts.Node) {
+		switch x.Kind() {
+		case "type_arguments", "type_argument_list", "template_argument_list", "keyword_argument":
+			return
+		case "identifier", "type_identifier", "scoped_type_identifier", "qualified_name", "scoped_identifier", "attribute", "member_expression", "qualified_identifier", "generic_type", "generic_name", "template_type":
+			t := normType(w.text(x))
+			if t != "" {
+				out = append(out, t)
+			}
+			return
+		}
+		for _, ch := range named(x) {
+			rec(ch)
+		}
+	}
+	for _, ch := range named(n) {
+		rec(ch)
+	}
+	return out
+}
+
+func (w *walker) funcBody(n *ts.Node) *ts.Node {
+	if b := n.ChildByFieldName("body"); b != nil {
+		return b
+	}
+	for _, ch := range named(n) {
+		if ch.Kind() == "arrow_expression_clause" {
+			return ch
+		}
+	}
+	return nil
+}
+
+func (w *walker) visitFunc(n *ts.Node, c ctx) {
+	body := w.funcBody(n)
+	decorators := append(w.takeDecorators(), w.ownDecorators(n)...)
+	if body == nil {
+		return // a declaration without a body (interface method, C++ prototype)
+	}
+	name, owner := w.funcName(n)
+	if name == "" {
+		w.children(body, c)
+		return
+	}
+	className := ""
+	if c.class != nil {
+		className = c.class.Name
+	}
+	if owner != "" { // C++ out-of-line definition: void Foo::bar() {}
+		className = owner
+		if !w.hasClass(owner) {
+			w.f.Classes = append(w.f.Classes, &ir.Class{Name: owner, Line: line(n), Fields: map[string]string{}})
+		}
+	}
+	if c.fn != nil && c.class == nil && owner == "" {
+		// A nested named function: treat it as part of its parent.
+		w.children(body, c)
+		return
+	}
+	fn := &ir.Func{Name: name, Class: className, Line: line(n), Decorators: decorators, Vars: map[string]string{}, File: w.f}
+	w.params(n, fn, c.class)
+	w.f.Funcs = append(w.f.Funcs, fn)
+	w.visit(body, ctx{class: c.class, fn: fn, mult: ir.O1})
+}
+
+func (w *walker) hasClass(name string) bool {
+	for _, cl := range w.f.Classes {
+		if cl.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *walker) funcName(n *ts.Node) (name, owner string) {
+	if w.f.Lang != lang.Cpp {
+		return w.text(n.ChildByFieldName("name")), ""
+	}
+	d := n.ChildByFieldName("declarator")
+	for d != nil {
+		switch d.Kind() {
+		case "identifier", "field_identifier", "destructor_name", "operator_name":
+			return w.text(d), ""
+		case "qualified_identifier":
+			full := w.text(d)
+			i := strings.LastIndex(full, "::")
+			if i < 0 {
+				return full, ""
+			}
+			return full[i+2:], lastSegment(full[:i])
+		}
+		d = d.ChildByFieldName("declarator")
+	}
+	return "", ""
+}
+
+// params records the declared types of parameters.
+func (w *walker) params(n *ts.Node, fn *ir.Func, cl *ir.Class) {
+	ps := n.ChildByFieldName("parameters")
+	if ps == nil && w.f.Lang == lang.Cpp {
+		d := n.ChildByFieldName("declarator")
+		for d != nil && ps == nil {
+			ps = d.ChildByFieldName("parameters")
+			d = d.ChildByFieldName("declarator")
+		}
+	}
+	for _, p := range named(ps) {
+		if !w.sp.paramDecl[p.Kind()] {
+			continue
+		}
+		name := w.declName(p)
+		typ := normType(w.text(p.ChildByFieldName("type")))
+		if name == "" || typ == "" {
+			continue
+		}
+		fn.Vars[name] = typ
+		// TypeScript parameter properties: constructor(private repo: Repo)
+		if cl != nil && strings.Contains(w.text(p), "private ") || cl != nil && strings.Contains(w.text(p), "readonly ") || cl != nil && strings.Contains(w.text(p), "public ") {
+			cl.Fields[name] = typ
+		}
+	}
+}
+
+// declName finds the identifier a declaration introduces.
+func (w *walker) declName(n *ts.Node) string {
+	if n == nil {
+		return ""
+	}
+	switch n.Kind() {
+	case "identifier", "field_identifier", "property_identifier", "shorthand_property_identifier_pattern", "private_property_identifier":
+		return w.text(n)
+	}
+	for _, f := range []string{"name", "pattern", "declarator"} {
+		if ch := n.ChildByFieldName(f); ch != nil {
+			if s := w.declName(ch); s != "" {
+				return s
+			}
+		}
+	}
+	for _, ch := range named(n) {
+		if ch.Kind() == "identifier" {
+			return w.text(ch)
+		}
+	}
+	return ""
+}
+
+func (w *walker) visitField(n *ts.Node, c ctx) {
+	switch w.f.Lang {
+	case lang.Java:
+		typ := normType(w.text(n.ChildByFieldName("type")))
+		for _, d := range named(n) {
+			if d.Kind() == "variable_declarator" {
+				c.class.Fields[w.declName(d)] = w.valueType(d.ChildByFieldName("value"), typ)
+			}
+		}
+	case lang.CSharp:
+		if n.Kind() == "property_declaration" {
+			c.class.Fields[w.text(n.ChildByFieldName("name"))] = normType(w.text(n.ChildByFieldName("type")))
+			return
+		}
+		for _, vd := range named(n) {
+			if vd.Kind() != "variable_declaration" {
+				continue
+			}
+			typ := normType(w.text(vd.ChildByFieldName("type")))
+			for _, d := range named(vd) {
+				if d.Kind() == "variable_declarator" {
+					c.class.Fields[w.declName(d)] = w.valueType(d, typ)
+				}
+			}
+		}
+	case lang.Cpp:
+		d := n.ChildByFieldName("declarator")
+		if d == nil || strings.Contains(d.Kind(), "function") {
+			return
+		}
+		c.class.Fields[w.declName(d)] = normType(w.text(n.ChildByFieldName("type")))
+	default: // TypeScript / JavaScript class fields
+		name := w.declName(n)
+		typ := normType(strings.TrimPrefix(w.text(n.ChildByFieldName("type")), ":"))
+		c.class.Fields[name] = w.valueType(n.ChildByFieldName("value"), typ)
+	}
+}
+
+// valueType returns the type created by `new T(...)` inside v, or fallback.
+func (w *walker) valueType(v *ts.Node, fallback string) string {
+	if fallback != "" && fallback != "var" && fallback != "auto" {
+		return fallback
+	}
+	var found string
+	var rec func(*ts.Node)
+	rec = func(x *ts.Node) {
+		if x == nil || found != "" {
+			return
+		}
+		if w.sp.newExpr[x.Kind()] {
+			t := x.ChildByFieldName("type")
+			if t == nil {
+				t = x.ChildByFieldName("constructor")
+			}
+			found = normType(w.text(t))
+			return
+		}
+		if w.f.Lang == lang.Python && x.Kind() == "call" {
+			callee := lastSegment(w.text(x.ChildByFieldName("function")))
+			if callee != "" && callee[0] >= 'A' && callee[0] <= 'Z' {
+				found = callee
+			}
+			return
+		}
+		for _, ch := range named(x) {
+			rec(ch)
+		}
+	}
+	rec(v)
+	if found == "" && fallback != "var" && fallback != "auto" {
+		return fallback
+	}
+	return found
+}
+
+// visitLocal records local variable types. It returns true when it walked the node itself.
+func (w *walker) visitLocal(n *ts.Node, c ctx) bool {
+	vars := w.f.Vars
+	if c.fn != nil {
+		vars = c.fn.Vars
+	}
+	switch w.f.Lang {
+	case lang.Java:
+		typ := normType(w.text(n.ChildByFieldName("type")))
+		for _, d := range named(n) {
+			if d.Kind() == "variable_declarator" {
+				if t := w.valueType(d.ChildByFieldName("value"), typ); t != "" {
+					vars[w.declName(d)] = t
+				}
+			}
+		}
+	case lang.CSharp:
+		for _, vd := range named(n) {
+			if vd.Kind() != "variable_declaration" {
+				continue
+			}
+			typ := normType(w.text(vd.ChildByFieldName("type")))
+			for _, d := range named(vd) {
+				if d.Kind() == "variable_declarator" {
+					if t := w.valueType(d, typ); t != "" {
+						vars[w.declName(d)] = t
+					}
+				}
+			}
+		}
+	case lang.Cpp:
+		typ := normType(w.text(n.ChildByFieldName("type")))
+		for _, d := range named(n) {
+			if d.Kind() == "identifier" || d.Kind() == "init_declarator" {
+				if name := w.declName(d); name != "" && typ != "" && typ != "auto" {
+					vars[name] = typ
+				}
+			}
+		}
+	case lang.JavaScript, lang.TypeScript:
+		name := w.text(n.ChildByFieldName("name"))
+		value := n.ChildByFieldName("value")
+		nameNode := n.ChildByFieldName("name")
+		if value != nil && w.sp.lambda[value.Kind()] && c.fn == nil && nameNode != nil && nameNode.Kind() == "identifier" {
+			// const handler = async (req, res) => { ... } at module level is a function.
+			w.namedLambda(name, value, c)
+			return true
+		}
+		if value != nil && value.Kind() == "call_expression" && w.text(value.ChildByFieldName("function")) == "require" {
+			w.requireImport(nameNode, value)
+		}
+		typ := normType(strings.TrimPrefix(w.text(n.ChildByFieldName("type")), ":"))
+		if t := w.valueType(value, typ); t != "" && nameNode != nil && nameNode.Kind() == "identifier" {
+			vars[name] = t
+		}
+	}
+	return false
+}
+
+func (w *walker) namedLambda(name string, fnNode *ts.Node, c ctx) {
+	fn := &ir.Func{Name: name, Line: line(fnNode), Decorators: w.takeDecorators(), Vars: map[string]string{}, File: w.f}
+	w.params(fnNode, fn, nil)
+	w.f.Funcs = append(w.f.Funcs, fn)
+	if body := fnNode.ChildByFieldName("body"); body != nil {
+		w.visit(body, ctx{class: c.class, fn: fn, mult: ir.O1})
+	}
+}
+
+func (w *walker) requireImport(nameNode, call *ts.Node) {
+	strs := w.strings(call.ChildByFieldName("arguments"))
+	if len(strs) == 0 || nameNode == nil {
+		return
+	}
+	imp := &ir.Import{Source: strs[0], Names: map[string]string{}}
+	if nameNode.Kind() == "identifier" {
+		imp.Alias = w.text(nameNode)
+	} else {
+		for _, p := range named(nameNode) {
+			switch p.Kind() {
+			case "shorthand_property_identifier_pattern":
+				imp.Names[w.text(p)] = w.text(p)
+			case "pair_pattern":
+				imp.Names[w.declName(p.ChildByFieldName("value"))] = w.text(p.ChildByFieldName("key"))
+			}
+		}
+	}
+	w.f.Imports = append(w.f.Imports, imp)
+}
+
+// visitAssign handles `self.x = Foo()` / `this.x = new Foo()` and module-level function assignments.
+func (w *walker) visitAssign(n *ts.Node, c ctx) bool {
+	left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return false
+	}
+	lt := w.text(left)
+	if (w.f.Lang == lang.JavaScript || w.f.Lang == lang.TypeScript) && w.sp.lambda[right.Kind()] && c.fn == nil {
+		w.namedLambda(lastSegment(lt), right, c)
+		return true
+	}
+	typ := w.valueType(right, "")
+	if typ == "" && right.Kind() == "identifier" && c.fn != nil {
+		typ = c.fn.Vars[w.text(right)] // self.repo = repo, where repo has a type hint
+	}
+	if typ == "" {
+		return false
+	}
+	switch {
+	case (strings.HasPrefix(lt, "self.") || strings.HasPrefix(lt, "this.")) && c.class != nil:
+		c.class.Fields[strings.SplitN(lt, ".", 2)[1]] = typ
+	case left.Kind() == "identifier":
+		if c.fn != nil {
+			c.fn.Vars[lt] = typ
+		} else {
+			w.f.Vars[lt] = typ
+		}
+	}
+	return false
+}
+
+func (w *walker) visitImport(n *ts.Node) {
+	f := w.f
+	switch f.Lang {
+	case lang.Python:
+		if n.Kind() == "import_statement" {
+			for _, ch := range named(n) {
+				switch ch.Kind() {
+				case "dotted_name":
+					f.Imports = append(f.Imports, &ir.Import{Source: w.text(ch), Alias: strings.Split(w.text(ch), ".")[0], Names: map[string]string{}})
+				case "aliased_import":
+					f.Imports = append(f.Imports, &ir.Import{Source: w.text(ch.ChildByFieldName("name")), Alias: w.text(ch.ChildByFieldName("alias")), Names: map[string]string{}})
+				}
+			}
+			return
+		}
+		mod := n.ChildByFieldName("module_name")
+		imp := &ir.Import{Source: w.text(mod), Names: map[string]string{}}
+		for _, ch := range named(n) {
+			if ch.Id() == mod.Id() {
+				continue
+			}
+			switch ch.Kind() {
+			case "dotted_name":
+				imp.Names[w.text(ch)] = w.text(ch)
+			case "aliased_import":
+				imp.Names[w.text(ch.ChildByFieldName("alias"))] = w.text(ch.ChildByFieldName("name"))
+			}
+		}
+		f.Imports = append(f.Imports, imp)
+	case lang.Java:
+		src := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(w.text(n), "import"), " static")), ";")
+		src = strings.TrimSpace(src)
+		f.Imports = append(f.Imports, &ir.Import{Source: src, Names: map[string]string{lastSegment(src): lastSegment(src)}})
+	case lang.CSharp:
+		src := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(w.text(n), "global "), "using")), ";")
+		f.Imports = append(f.Imports, &ir.Import{Source: strings.TrimSpace(src), Names: map[string]string{}})
+	case lang.Cpp:
+		f.Imports = append(f.Imports, &ir.Import{Source: unquote(w.text(n.ChildByFieldName("path"))), Names: map[string]string{}})
+	default:
+		src := unquote(w.text(n.ChildByFieldName("source")))
+		imp := &ir.Import{Source: src, Names: map[string]string{}}
+		var rec func(*ts.Node)
+		rec = func(x *ts.Node) {
+			switch x.Kind() {
+			case "import_clause":
+				for _, ch := range named(x) {
+					if ch.Kind() == "identifier" {
+						imp.Names[w.text(ch)] = "default"
+					} else {
+						rec(ch)
+					}
+				}
+			case "named_imports":
+				for _, s := range named(x) {
+					name := w.text(s.ChildByFieldName("name"))
+					alias := w.text(s.ChildByFieldName("alias"))
+					if alias == "" {
+						alias = name
+					}
+					imp.Names[alias] = name
+				}
+			case "namespace_import":
+				for _, ch := range named(x) {
+					imp.Alias = w.text(ch)
+				}
+			}
+		}
+		for _, ch := range named(n) {
+			rec(ch)
+		}
+		f.Imports = append(f.Imports, imp)
+	}
+}
+
+var iterMethods = map[string]ir.Cost{
+	"map": ir.ON, "forEach": ir.ON, "filter": ir.ON, "reduce": ir.ON, "some": ir.ON, "every": ir.ON,
+	"find": ir.ON, "findIndex": ir.ON, "flatMap": ir.ON, "sort": ir.ONLogN, "sorted": ir.ONLogN,
+	"Select": ir.ON, "Where": ir.ON, "Any": ir.ON, "All": ir.ON, "First": ir.ON, "FirstOrDefault": ir.ON,
+	"Sum": ir.ON, "Count": ir.ON, "OrderBy": ir.ONLogN, "OrderByDescending": ir.ONLogN, "ForEach": ir.ON,
+	"SelectMany": ir.ON, "anyMatch": ir.ON, "allMatch": ir.ON, "noneMatch": ir.ON, "removeIf": ir.ON,
+	"max": ir.ON, "min": ir.ON, "for_each": ir.ON, "transform": ir.ON, "find_if": ir.ON, "count_if": ir.ON,
+}
+
+var routeVerbs = map[string]string{
+	"get": "GET", "post": "POST", "put": "PUT", "delete": "DELETE", "patch": "PATCH", "all": "ANY",
+	"mapget": "GET", "mappost": "POST", "mapput": "PUT", "mapdelete": "DELETE", "mappatch": "PATCH",
+}
+
+func (w *walker) callParts(n *ts.Node) (name, recv string, args *ts.Node) {
+	args = n.ChildByFieldName("arguments")
+	if w.f.Lang == lang.Java {
+		return w.text(n.ChildByFieldName("name")), w.text(n.ChildByFieldName("object")), args
+	}
+	fn := n.ChildByFieldName("function")
+	if fn == nil {
+		return "", "", args
+	}
+	obj, prop := "", ""
+	switch fn.Kind() {
+	case "identifier":
+		return w.text(fn), "", args
+	case "attribute":
+		obj, prop = "object", "attribute"
+	case "member_expression":
+		obj, prop = "object", "property"
+	case "member_access_expression":
+		obj, prop = "expression", "name"
+	case "field_expression":
+		obj, prop = "argument", "field"
+	case "qualified_identifier":
+		obj, prop = "scope", "name"
+	case "generic_name", "template_function":
+		return w.text(named(fn)[0]), "", args
+	default:
+		return "", "", args
+	}
+	name = w.text(fn.ChildByFieldName(prop))
+	if i := strings.IndexAny(name, "<("); i > 0 {
+		name = name[:i]
+	}
+	name = lastSegment(name)
+	return name, w.text(fn.ChildByFieldName(obj)), args
+}
+
+// argNodes unwraps C#'s `argument` nodes.
+func (w *walker) argNodes(args *ts.Node) []*ts.Node {
+	var out []*ts.Node
+	for _, a := range named(args) {
+		if a.Kind() == "argument" || a.Kind() == "attribute_argument" {
+			if inner := named(a); len(inner) > 0 {
+				a = inner[len(inner)-1]
+			}
+		}
+		if w.sp.skip[a.Kind()] {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func (w *walker) visitCall(n *ts.Node, c ctx) {
+	name, recv, args := w.callParts(n)
+	argNodes := w.argNodes(args)
+
+	// Route registration: app.get('/path', handler), svr.Get("/x", [](...){...}), app.MapPost("/x", ...)
+	if verb, ok := routeVerbs[strings.ToLower(name)]; ok && recv != "" && len(argNodes) >= 2 && w.sp.str[argNodes[0].Kind()] {
+		path := unquote(w.text(argNodes[0]))
+		last := argNodes[len(argNodes)-1]
+		if strings.HasPrefix(path, "/") && (w.sp.lambda[last.Kind()] || last.Kind() == "identifier" || strings.HasSuffix(last.Kind(), "member_expression") || last.Kind() == "attribute") {
+			if w.sp.lambda[last.Kind()] {
+				fn := &ir.Func{Name: verb + " " + path, Line: line(n), Vars: map[string]string{}, File: w.f, RouteMethod: verb, RoutePath: path}
+				w.params(last, fn, nil)
+				w.f.Funcs = append(w.f.Funcs, fn)
+				body := last.ChildByFieldName("body")
+				if body == nil {
+					body = last
+				}
+				w.visit(body, ctx{fn: fn, mult: ir.O1})
+			} else {
+				w.f.RouteRefs = append(w.f.RouteRefs, ir.RouteRef{Method: verb, Path: path, Handler: lastSegment(w.text(last))})
+			}
+			// Middleware in between (app.get('/x', auth, handler)) still runs per request.
+			for _, mid := range argNodes[1 : len(argNodes)-1] {
+				if mid.Kind() == "identifier" {
+					w.f.RouteRefs = append(w.f.RouteRefs, ir.RouteRef{Method: verb, Path: path, Handler: w.text(mid)})
+				}
+			}
+			return
+		}
+	}
+
+	if c.fn != nil && name != "" {
+		call := &ir.Call{
+			Name: name, Recv: normRecv(recv), Mult: c.mult, Fallback: c.fallback, Line: line(n), ReturnID: c.ret,
+			AllText: w.text(args),
+		}
+		for _, a := range argNodes {
+			call.Args = append(call.Args, w.text(a))
+			if w.sp.lambda[a.Kind()] {
+				call.Callback = true
+			}
+		}
+		if len(argNodes) > 0 {
+			call.Strings = w.strings(argNodes[0])
+		}
+		if name == "subscribe" || name == "Subscribe" || name == "KafkaConsumer" {
+			c.fn.Consumes = append(c.fn.Consumes, topics(call)...)
+		}
+		c.fn.Calls = append(c.fn.Calls, call)
+	}
+
+	inner := c
+	if f, ok := iterMethods[name]; ok && c.fn != nil {
+		for _, a := range argNodes {
+			if w.sp.lambda[a.Kind()] {
+				inner.mult = c.mult.Mul(f)
+				c.fn.Loops = append(c.fn.Loops, inner.mult)
+				break
+			}
+		}
+	}
+	// Walk the callee (for chained calls) and the arguments.
+	if fn := n.ChildByFieldName("function"); fn != nil {
+		w.visit(fn, c)
+	}
+	if obj := n.ChildByFieldName("object"); obj != nil {
+		w.visit(obj, c)
+	}
+	if args != nil && w.sp.compr[args.Kind()] { // Python: sum(x for x in xs)
+		w.visit(args, inner)
+		return
+	}
+	for _, a := range named(args) {
+		w.visit(a, inner)
+	}
+}
+
+var topicRe = regexp.MustCompile(`(?i)topics?['"]?\s*[:=]\s*\[?\s*['"]([^'"]+)['"]`)
+
+func topics(c *ir.Call) []string {
+	if m := topicRe.FindAllStringSubmatch(c.AllText, -1); m != nil {
+		var out []string
+		for _, x := range m {
+			out = append(out, x[1])
+		}
+		return out
+	}
+	return c.Strings
+}
+
+func (w *walker) visitTry(n *ts.Node, c ctx) {
+	swallow := false
+	for _, ch := range named(n) {
+		if w.sp.catch[ch.Kind()] && !rethrowRe.MatchString(w.text(ch)) {
+			swallow = true
+		}
+	}
+	for _, ch := range named(n) {
+		k := ch.Kind()
+		if w.sp.catch[k] || strings.HasPrefix(k, "finally") || k == "else_clause" {
+			w.visit(ch, c)
+			continue
+		}
+		inner := c
+		inner.fallback = c.fallback || swallow
+		w.visit(ch, inner)
+	}
+}
+
+var rethrowRe = regexp.MustCompile(`\b(raise|throw|rethrow)\b`)
+
+// strings returns the string literal contents inside n, in order.
+func (w *walker) strings(n *ts.Node) []string {
+	var out []string
+	var rec func(*ts.Node)
+	rec = func(x *ts.Node) {
+		if x == nil {
+			return
+		}
+		if w.sp.str[x.Kind()] {
+			out = append(out, unquote(w.text(x)))
+			return
+		}
+		for _, ch := range named(x) {
+			rec(ch)
+		}
+	}
+	rec(n)
+	return out
+}
+
+var (
+	quoteRe   = regexp.MustCompile("^[a-zA-Z@$]*(\"\"\"|'''|\"|'|`)")
+	prefixRe  = regexp.MustCompile(`^[a-zA-Z@$]*`)
+	genericRe = regexp.MustCompile(`<.*>|\[.*\]`)
+	wrapperRe = regexp.MustCompile(`^(?:std::)?(?:unique_ptr|shared_ptr|weak_ptr|Optional|Lazy|IOptions|Task|Ptr|Rc|Arc|Box|Promise|Mono)\s*<\s*([\w.:]+)`)
+)
+
+func unquote(s string) string {
+	s = strings.TrimSpace(s)
+	m := quoteRe.FindStringSubmatch(s)
+	if m == nil {
+		return s
+	}
+	q := m[1]
+	s = prefixRe.ReplaceAllString(s, "")
+	s = strings.TrimPrefix(s, q)
+	return strings.TrimSuffix(s, q)
+}
+
+// normType reduces a type expression to a class name: "final List<Foo>" -> "List", "std::unique_ptr<Bar>" -> "Bar".
+func normType(s string) string {
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), ":"))
+	for _, p := range []string{"const ", "final ", "readonly ", "struct ", "class ", "typename "} {
+		s = strings.ReplaceAll(s, p, "")
+	}
+	if m := wrapperRe.FindStringSubmatch(s); m != nil {
+		s = m[1]
+	}
+	if i := strings.Index(s, "|"); i > 0 {
+		s = s[:i]
+	}
+	s = genericRe.ReplaceAllString(s, "")
+	s = strings.Trim(s, " &*?")
+	return lastSegment(s)
+}
+
+func lastSegment(s string) string {
+	s = strings.TrimSpace(s)
+	for _, sep := range []string{"::", ".", "->"} {
+		if i := strings.LastIndex(s, sep); i >= 0 {
+			s = s[i+len(sep):]
+		}
+	}
+	return s
+}
+
+func normRecv(r string) string {
+	r = strings.TrimSpace(r)
+	r = strings.TrimPrefix(r, "await ")
+	r = strings.NewReplacer("->", ".", "::", ".", "?.", ".", "!.", ".").Replace(r)
+	return r
+}

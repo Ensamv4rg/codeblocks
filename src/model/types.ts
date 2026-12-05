@@ -57,6 +57,8 @@ export interface GraphEdge {
   sync?: boolean;
   /** How many times `to` is called per request handled by `from`. */
   callsPerRequest?: number;
+  /** Calls per request that grow with the input, e.g. "O(n)" for a call inside a loop. */
+  callsComplexity?: string;
   timeoutMs?: number;
   retries?: number;
   /** Caller survives this call failing (degraded instead of erroring). */
@@ -112,6 +114,8 @@ export interface CodeGraph {
   edges: GraphEdge[];
   entrypoints: Entrypoint[];
   scenarios?: Scenario[];
+  /** Starting values for the simulation sliders. */
+  defaults?: Partial<SimParams>;
 }
 
 // ---- simulation output ----

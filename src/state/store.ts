@@ -16,6 +16,8 @@ export interface HistoryPoint {
 interface AppState {
   graph: CodeGraph;
   tree: Tree;
+  /** DEFAULT_PARAMS with the graph's own defaults applied. */
+  baseParams: SimParams;
   expanded: Set<string>;
   visEdges: VisEdge[];
   selection: Selection;
@@ -70,6 +72,7 @@ export const useApp = create<AppState>((set, get) => {
   return {
     graph: null as unknown as CodeGraph,
     tree: null as unknown as Tree,
+    baseParams: DEFAULT_PARAMS,
     expanded: new Set(),
     visEdges: [],
     selection: null,
@@ -87,12 +90,13 @@ export const useApp = create<AppState>((set, get) => {
     loadGraph(graph) {
       const tree = new Tree(graph);
       const expanded = tree.expandedForLevel(1);
+      const baseParams = { ...DEFAULT_PARAMS, ...(graph.defaults ?? {}) };
       set({
-        graph, tree, expanded, selection: null, params: DEFAULT_PARAMS,
+        graph, tree, expanded, selection: null, params: baseParams, baseParams,
         nodeOverrides: {}, edgeOverrides: {}, snapshot: null, history: [], activeScenario: null,
         ...derive(tree, expanded, null),
       });
-      send({ type: 'load', graph, params: DEFAULT_PARAMS });
+      send({ type: 'load', graph, params: baseParams });
       send({ type: 'running', value: get().running });
     },
 
@@ -144,7 +148,7 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     applyScenario(s) {
-      const params = { ...DEFAULT_PARAMS, ...(s?.params ?? {}) };
+      const params = { ...get().baseParams, ...(s?.params ?? {}) };
       set({
         params,
         nodeOverrides: { ...(s?.nodeOverrides ?? {}) },

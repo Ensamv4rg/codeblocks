@@ -1,0 +1,121 @@
+package extract
+
+import (
+	"regexp"
+	"strings"
+
+	ts "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Ensamv4rg/codeblocks/scanner/internal/ir"
+)
+
+// visitLoop works out how many times a loop runs relative to the input size
+// and walks its body with that multiplier.
+func (w *walker) visitLoop(n *ts.Node, c ctx) {
+	factor, unknown := w.loopFactor(n)
+	inner := c
+	inner.mult = c.mult.Mul(factor)
+	if c.fn != nil {
+		c.fn.Loops = append(c.fn.Loops, inner.mult)
+		if unknown != "" {
+			c.fn.Unknown = append(c.fn.Unknown, unknown)
+		}
+	}
+	// The collection being iterated is evaluated once, outside the loop.
+	var iterable *ts.Node
+	if w.sp.forEach[n.Kind()] {
+		if iterable = n.ChildByFieldName("right"); iterable == nil {
+			iterable = n.ChildByFieldName("value")
+		}
+	}
+	for _, ch := range named(n) {
+		switch {
+		case iterable != nil && ch.Id() == iterable.Id():
+			w.visit(ch, c)
+		case ch.Kind() == "for_in_clause":
+			w.visit(ch.ChildByFieldName("right"), c)
+		default:
+			w.visit(ch, inner)
+		}
+	}
+}
+
+var (
+	constRangeRe = regexp.MustCompile(`^range\(\s*-?\d+\s*(,\s*-?\d+\s*){0,2}\)$`)
+	literalSeqRe = regexp.MustCompile(`^[\[\({]\s*([-\d.'"\w]+\s*,\s*)*[-\d.'"\w]*\s*[\]\)}]$`)
+	halvingRe    = regexp.MustCompile(`(/|//)\s*2\b|>>\s*1\b|\*=\s*2\b|/=\s*2\b|>>=\s*1\b|<<=\s*1\b|\bmid\b|\bhalf\b`)
+	constBoundRe = regexp.MustCompile(`^[^;]*[<>]=?\s*\(?-?\d+\)?\s*$`)
+	infiniteRe   = regexp.MustCompile(`^\(?\s*(True|true|1)\s*\)?$`)
+	iteratorRe   = regexp.MustCompile(`(?i)queue|stack|heap|frontier|worklist|pending|todo|deque|isEmpty|empty\(\)|Count\s*>\s*0|\.length|\blen\(|hasNext|\.next\(|\bRead\w*\(|readLine|MoveNext|!=\s*(null|None|nullptr|NULL)|is not None|\bnode\b|\bcur(rent)?\b|\bit\b|\biter\b|\bline\b`)
+	counterRe    = regexp.MustCompile(`\+\+|--|\+=\s*1\b|-=\s*1\b`)
+	compareRe    = regexp.MustCompile(`[<>]=?`)
+)
+
+// loopFactor returns the loop's iteration count as a cost, plus a reason when it can't be bounded.
+func (w *walker) loopFactor(n *ts.Node) (ir.Cost, string) {
+	k := n.Kind()
+	sp := w.sp
+	switch {
+	case sp.compr[k]:
+		f := ir.O1
+		for _, ch := range named(n) {
+			if ch.Kind() == "for_in_clause" {
+				f = f.Mul(w.iterableFactor(ch.ChildByFieldName("right")))
+			}
+		}
+		return f, ""
+	case sp.forEach[k]:
+		it := n.ChildByFieldName("right")
+		if it == nil {
+			it = n.ChildByFieldName("value")
+		}
+		return w.iterableFactor(it), ""
+	case sp.forC[k]:
+		body := n.ChildByFieldName("body")
+		header := w.text(n)
+		if body != nil {
+			header = string(w.src[n.StartByte():body.StartByte()])
+		}
+		cond := strings.TrimSpace(w.text(n.ChildByFieldName("condition")))
+		switch {
+		case cond == "" && strings.Contains(strings.ReplaceAll(header, " ", ""), ";;"):
+			return ir.ON, "for(;;) loop runs until something inside breaks out of it"
+		case halvingRe.MatchString(header):
+			return ir.OLogN, ""
+		case constBoundRe.MatchString(cond) && !strings.Contains(cond, "."):
+			return ir.O1, ""
+		}
+		return ir.ON, ""
+	default: // while / do-while
+		cond := strings.TrimSpace(w.text(n.ChildByFieldName("condition")))
+		body := w.text(n.ChildByFieldName("body"))
+		switch {
+		case infiniteRe.MatchString(cond):
+			return ir.ON, "infinite loop: runs until something inside breaks out (event loop or polling?)"
+		case halvingRe.MatchString(body) || halvingRe.MatchString(cond):
+			return ir.OLogN, ""
+		case iteratorRe.MatchString(cond):
+			return ir.ON, ""
+		case compareRe.MatchString(cond) && counterRe.MatchString(body):
+			return ir.ON, ""
+		}
+		return ir.ON, "loop bound depends on runtime data: while " + clip(cond, 60)
+	}
+}
+
+// iterableFactor: iterating a literal or a constant range is O(1); anything else is O(n).
+func (w *walker) iterableFactor(it *ts.Node) ir.Cost {
+	t := strings.TrimSpace(w.text(it))
+	if constRangeRe.MatchString(t) || literalSeqRe.MatchString(t) {
+		return ir.O1
+	}
+	return ir.ON
+}
+
+func clip(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}

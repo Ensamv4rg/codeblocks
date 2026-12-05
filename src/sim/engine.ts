@@ -15,7 +15,7 @@
 import { normalizeEdges, type NEdge } from '../model/graph';
 import { opsFor } from '../model/complexity';
 import type {
-  CodeGraph, EdgeMetrics, EdgeOverride, GraphNode, IoClass, NodeKind, NodeMetrics,
+  CodeGraph, EdgeMetrics, EdgeOverride, GraphEdge, GraphNode, IoClass, NodeKind, NodeMetrics,
   NodeOverride, SimParams, Snapshot,
 } from '../model/types';
 
@@ -43,6 +43,13 @@ const DEFAULT_CONCURRENCY: Partial<Record<NodeKind, number>> = {
 const QUEUE_PER_SLOT = 50;
 
 export const DEFAULT_PARAMS: SimParams = { rpsMultiplier: 1, n: 200, opNs: 20, speed: 1 };
+
+/** Calls per request along an edge; calls inside a loop grow with n. */
+export function callsPer(e: GraphEdge, n: number): number {
+  if (e.callsPerRequest !== undefined) return e.callsPerRequest;
+  if (e.callsComplexity) return opsFor(e.callsComplexity, n) ?? 1;
+  return 1;
+}
 
 export function serviceTime(node: GraphNode, params: SimParams, extraMs = 0) {
   const c = node.cost;
@@ -113,7 +120,7 @@ export class Simulator {
     const arr: Record<string, number> = {};
     for (const n of this.leaves) arr[n.id] = (this.entryRps.get(n.id) ?? 0) * params.rpsMultiplier;
     for (const e of this.edges) {
-      const calls = e.callsPerRequest ?? 1;
+      const calls = callsPer(e, params.n);
       const attempts = PE[e.id]?.attempts ?? 1;
       arr[e.to] = Math.min(1e7, (arr[e.to] ?? 0) + (P[e.from]?.served ?? 0) * calls * attempts);
     }
@@ -135,7 +142,7 @@ export class Simulator {
       for (const e of this.out.get(id) ?? []) {
         const child = P[e.to];
         const eo = this.edgeOv[e.id] ?? {};
-        const calls = e.callsPerRequest ?? 1;
+        const calls = callsPer(e, params.n);
         const callLat = (child?.latencyMs ?? 0) + (eo.extraMs ?? 0);
         const timeout = eo.timeoutMs ?? e.timeoutMs ?? 0;
         // Assume roughly exponential latency: P(call takes longer than the timeout).

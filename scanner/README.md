@@ -1,0 +1,99 @@
+# codeblocks-scan
+
+Reads a repository and writes the `graph.json` the codeblocks viewer opens. It parses code with [tree-sitter](https://tree-sitter.github.io/) and uses no AI: the same code always gives the same graph.
+
+**Languages:** Python, Java, C#, C++, JavaScript, TypeScript (including TSX).
+
+## Build and run
+
+You need Go 1.24+ and a C compiler, because the tree-sitter grammars are C compiled through cgo. On Windows, MinGW-w64 (for example from MSYS2) works. The first build compiles the six grammars and takes a few minutes; later builds are cached.
+
+```bash
+cd scanner
+go build -o codeblocks-scan ./cmd/codeblocks-scan
+./codeblocks-scan -o graph.json /path/to/repo
+```
+
+Then open the file in the viewer with **Open graph.json**, or serve it and use `?graph=<url>`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-o` | `graph.json` | output file (`-` for stdout) |
+| `-name` | folder name | graph name |
+| `-rps` | 10 | request rate given to each entrypoint |
+| `-concurrency` | 32 | concurrency given to each request handler |
+| `-n` | 20 | default input size for evaluating complexities |
+| `-include-tests` | off | include test files and folders |
+| `-max-file-kb` | 1024 | skip larger source files |
+
+## What it finds
+
+**Structure.** Each directory with a build manifest (`package.json`, `requirements.txt`, `pyproject.toml`, `pom.xml`, `build.gradle`, `*.csproj`, `CMakeLists.txt`, `go.mod`...) is a service. Below that come files (modules), classes and functions. A file holding a single class is shown as that class.
+
+**Calls between functions.** Calls are resolved from the syntax tree using:
+
+- the enclosing class and its base classes
+- the same file, then imports (Python, ES modules, CommonJS)
+- the declared types of parameters, fields and locals, including constructor injection (`this.repo = repo`, `self.repo = repo`, C# fields)
+
+A call through an interface with several implementations becomes a *maybe* link to each. If the receiver's type is unknown, a distinctive method name that matches one to three methods in the service also gives a *maybe* link.
+
+**Links between services.** HTTP client calls are matched to routes in other services by path and method. A host or environment-variable name (`CATALOG_URL`, `http://catalog:8000`) narrows the match to that service.
+
+- **Routes recognised:** Flask/FastAPI decorators, Spring `@*Mapping` (with the class-level `@RequestMapping`), ASP.NET `[Http*]` with `[Route]`, NestJS decorators, and Express/Fastify/cpp-httplib/minimal-API registrations such as `app.get('/x', handler)`.
+- **Clients recognised:** `fetch`, axios, requests/httpx, `RestTemplate`/`WebClient`, `HttpClient`, cpr and libcurl.
+
+**Databases, caches, queues, external APIs.** These come from tables of known client calls: cursors, JDBC, JPA/Spring Data repositories, EF Core, Dapper, Prisma, Django ORM, SQLAlchemy, Mongo, pqxx, Redis clients, Kafka/RabbitMQ/SQS producers and consumers (`@KafkaListener`, `consumer.subscribe`), Celery tasks, and SDKs such as Stripe and SendGrid. The flavour (PostgreSQL, MySQL, Kafka...) comes from the service's manifest, its imports, and `docker-compose`/config files.
+
+**Resilience settings.**
+- **Timeouts:** `timeout=` (Python), `{ timeout }` (axios), `HttpClient.Timeout`, `Duration` timeouts.
+- **Retries:** tenacity, Spring `@Retryable`, resilience4j `@Retry`, Polly, axios-retry, `max_retries`.
+- **Fallbacks:** a call inside a `try` whose handler doesn't re-throw, and `fallbackMethod`.
+
+**Entrypoints.** Routes that no other service calls. Queue consumers get a worker pool.
+
+## Complexity
+
+Each function gets the Big-O of its own work, in terms of a single input size *n*. Its calls are separate links, and the simulator adds their cost.
+
+- **Loops:** iterating a collection is O(n), and a literal or constant range is O(1). A counter that halves or doubles gives O(log n). Nesting multiplies, and an iterable is evaluated once, outside its loop.
+- **Callbacks:** `map`, `filter`, `reduce`, `forEach`, LINQ and stream callbacks count as loops.
+- **Library calls:** known costs, such as `sort` O(n log n), `indexOf`/`contains` O(n) and `bisect` O(log n).
+- **Recursion:** the recurrence is solved from how the recursive call's argument shrinks:
+
+  | Pattern | Example | Result |
+  |---|---|---|
+  | halving | `n / 2`, `mid` | master theorem (binary search O(log n), merge sort O(n log n), three half-size calls O(n^1.58)) |
+  | decrement, one call | `n - 1` | O(n) × the work per call |
+  | decrement, two or more calls | `fib(n-1) + fib(n-2)` | O(2^n) |
+  | walking a structure | `node.left`, `children` | O(n) |
+
+  Recursive calls in different `return` statements are alternatives, so only one of them counts.
+- **Unprovable bounds** get complexity `?` and a reason. Examples are `while True`, a loop that runs until values converge, and recursion inside a loop.
+
+A call inside a loop becomes a link with `callsComplexity` (for example `O(n)` calls per request). The viewer multiplies traffic along it, which makes N+1 query and N+1 HTTP patterns show up as bottlenecks.
+
+## Limits
+
+These are static estimates.
+
+- **Reflection, dependency-injection containers and dynamic imports** can hide links.
+- **URLs built at runtime from non-literal parts** can't be matched; they become an external node, or "service (no matching route found)".
+- **A single *n*** stands for every input size.
+
+The summary the scanner prints says how many calls were resolved, how many were left out as library calls, and how many functions got `?`.
+
+## Layout
+
+```
+cmd/codeblocks-scan   the CLI
+cmd/tsdump            prints a file's syntax tree (development aid)
+cmd/irdump            prints what the extractor found (development aid)
+internal/lang         extension -> tree-sitter grammar
+internal/extract      generic syntax-tree walker + per-language node kinds
+internal/discover     finds files and services, parses in parallel
+internal/analyze      call resolution, routes, external links, complexity, graph.json
+testdata/             a six-language example system and complexity cases
+```
+
+Run the tests with `go test ./...`.

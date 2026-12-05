@@ -1,0 +1,72 @@
+// Package graph is the graph.json format read by the codeblocks viewer
+// (see src/model/types.ts in the repository root).
+package graph
+
+type Graph struct {
+	Version     int          `json:"version"`
+	Name        string       `json:"name"`
+	Description string       `json:"description,omitempty"`
+	Defaults    *Params      `json:"defaults,omitempty"`
+	Entrypoints []Entrypoint `json:"entrypoints"`
+	Nodes       []*Node      `json:"nodes"`
+	Edges       []*Edge      `json:"edges"`
+	Scenarios   []Scenario   `json:"scenarios,omitempty"`
+}
+
+type Params struct {
+	RpsMultiplier float64 `json:"rpsMultiplier,omitempty"`
+	N             float64 `json:"n,omitempty"`
+}
+
+type Entrypoint struct {
+	Name   string  `json:"name"`
+	Target string  `json:"target"`
+	Rps    float64 `json:"rps"`
+}
+
+type Cost struct {
+	Complexity    string  `json:"complexity"`
+	Io            string  `json:"io,omitempty"`
+	BaseMs        float64 `json:"baseMs,omitempty"`
+	UnknownReason string  `json:"unknownReason,omitempty"`
+	AssumedMs     float64 `json:"assumedMs,omitempty"`
+}
+
+type Node struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Parent      string `json:"parent,omitempty"`
+	Language    string `json:"language,omitempty"`
+	Description string `json:"description,omitempty"`
+	Src         string `json:"src,omitempty"`
+	Cost        *Cost  `json:"cost,omitempty"`
+	Concurrency int    `json:"concurrency,omitempty"`
+}
+
+type Edge struct {
+	From            string `json:"from"`
+	To              string `json:"to"`
+	Kind            string `json:"kind"`
+	Sync            *bool  `json:"sync,omitempty"`
+	CallsPerRequest int    `json:"callsPerRequest,omitempty"`
+	// Calls per request that grow with the input, e.g. "O(n)" for a call inside a loop.
+	CallsComplexity string `json:"callsComplexity,omitempty"`
+	TimeoutMs       int    `json:"timeoutMs,omitempty"`
+	Retries         int    `json:"retries,omitempty"`
+	Fallback        bool   `json:"fallback,omitempty"`
+	Confidence      string `json:"confidence,omitempty"`
+	Note            string `json:"note,omitempty"`
+}
+
+type NodeOverride struct {
+	Killed  bool    `json:"killed,omitempty"`
+	ExtraMs float64 `json:"extraMs,omitempty"`
+}
+
+type Scenario struct {
+	Name          string                  `json:"name"`
+	Description   string                  `json:"description,omitempty"`
+	Params        *Params                 `json:"params,omitempty"`
+	NodeOverrides map[string]NodeOverride `json:"nodeOverrides,omitempty"`
+}
