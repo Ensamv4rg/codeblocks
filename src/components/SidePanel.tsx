@@ -3,7 +3,8 @@ import { useApp } from '../state/store';
 import { CLIENT_ID } from '../model/graph';
 import { serviceTime } from '../sim/engine';
 import { Slider, Sparkline, Toggle } from './Controls';
-import { fmtMs, fmtPct, fmtRps, nodeStatus, STATUS_COLOR } from './format';
+import { fmtMs, fmtPct, fmtRps, nodeStatus, statusColor } from './format';
+import { tokens } from '../theme/themes';
 import { KIND_LABEL } from './Nodes';
 import type { EntryMetrics, NodeOverride, Scenario } from '../model/types';
 
@@ -108,7 +109,7 @@ function EntrypointsSection() {
       {shown.map(({ e, i }) => {
         const lat = history.map((h) => h.entries[i]?.latencyMs ?? 0);
         const ok = history.map((h) => h.entries[i]?.success ?? 1);
-        const color = e.success < 0.9 ? STATUS_COLOR.bad : e.success < 0.995 ? STATUS_COLOR.warn : STATUS_COLOR.ok;
+        const color = e.success < 0.9 ? statusColor('bad') : e.success < 0.995 ? statusColor('warn') : statusColor('ok');
         return (
           <div className="entry" key={e.target}>
             <div className="entry-head">
@@ -119,7 +120,7 @@ function EntrypointsSection() {
               <div>
                 <span className="muted small">latency</span>
                 <span className="big">{fmtMs(e.latencyMs)}</span>
-                <Sparkline values={lat} color="#7aa7ff" />
+                <Sparkline values={lat} color={tokens().accent} />
               </div>
               <div>
                 <span className="muted small">success</span>
@@ -224,7 +225,7 @@ function NodeSection({ id }: { id: string }) {
       {m && (
         <div className="kv">
           <span>Status</span>
-          <span style={{ color: STATUS_COLOR[status] }}>{status}</span>
+          <span className={`status-pill status-${status}`}>{status}</span>
           <span>Traffic in</span>
           <span>{fmtRps(m.rps)} rps</span>
           {est && (
@@ -411,7 +412,7 @@ function HelpSection() {
       <ul>
         <li><b>Double-click</b> a service or module to open it; use the level buttons to zoom the whole map.</li>
         <li><b>Dots</b> on a link are requests: more dots = more traffic, slower dots = higher latency.</li>
-        <li><span className="dot" style={{ background: STATUS_COLOR.ok }} /> healthy <span className="dot" style={{ background: STATUS_COLOR.warn }} /> saturated, slow or degraded <span className="dot" style={{ background: STATUS_COLOR.bad }} /> failing</li>
+        <li><span className="dot" style={{ background: 'var(--ok)' }} /> healthy <span className="dot" style={{ background: 'var(--warn)' }} /> saturated, slow or degraded <span className="dot" style={{ background: 'var(--bad)' }} /> failing</li>
         <li>Dashed links are async (queues). Dotted links are calls the scanner couldn't resolve for certain.</li>
         <li><span className="cx cx-unknown">?</span> marks code whose complexity couldn't be proven. It uses an assumed cost.</li>
         <li><b>Click</b> a node or link to change its latency, concurrency, timeout or retries, or take it down.</li>

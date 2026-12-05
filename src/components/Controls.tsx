@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 interface SliderProps {
   label: ReactNode;
@@ -18,8 +18,11 @@ export function Slider({ label, value, min, max, step = 1, log, format, onChange
   const pos = log
     ? (Math.log(Math.max(value, min) / min) / Math.log(max / min)) * LOG_STEPS
     : value;
+  const lo = log ? 0 : min;
+  const hi = log ? LOG_STEPS : max;
+  const pct = hi > lo ? Math.min(100, Math.max(0, ((pos - lo) / (hi - lo)) * 100)) : 0;
   return (
-    <label className={`slider ${modified ? 'modified' : ''}`}>
+    <label className={`slider ${modified ? 'modified' : ''}`} style={{ '--pct': `${pct}%` } as CSSProperties}>
       <span className="slider-top">
         <span>{label}</span>
         <span className="slider-value">{format ? format(value) : value}</span>

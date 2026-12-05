@@ -7,12 +7,16 @@ import { useApp } from '../state/store';
 import { layout } from '../layout/elk';
 import { CardNode, GroupBox } from './Nodes';
 import { FlowEdge } from './FlowEdge';
-import { nodeStatus, STATUS_COLOR } from './format';
+import { nodeStatus, statusColor } from './format';
+import { themeMeta, tokens, type Effects, type Mode } from '../theme/themes';
 
 const nodeTypes = { card: CardNode, box: GroupBox };
 const edgeTypes = { flow: FlowEdge };
 
-export function Canvas() {
+export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
+  const theme = useApp((s) => s.appearance.theme);
+  const meta = themeMeta(theme);
+  const t = tokens();
   const tree = useApp((s) => s.tree);
   const expanded = useApp((s) => s.expanded);
   const visEdges = useApp((s) => s.visEdges);
@@ -51,9 +55,19 @@ export function Canvas() {
       zoomOnDoubleClick={false}
       minZoom={0.05}
       maxZoom={2.5}
-      forceColorMode="dark"
+      forceColorMode={mode}
+      className={`fx-${effects}`}
     >
-      <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#2a3242" />
+      {meta.background === 'grid' ? (
+        <>
+          <Background id="minor" variant={BackgroundVariant.Lines} gap={24} lineWidth={1} color={t.grid} />
+          <Background id="major" variant={BackgroundVariant.Lines} gap={120} lineWidth={1} color={t.gridMajor} />
+        </>
+      ) : meta.background === 'cross' ? (
+        <Background variant={BackgroundVariant.Cross} gap={28} size={5} lineWidth={1} color={t.grid} />
+      ) : (
+        <Background variant={BackgroundVariant.Dots} gap={22} size={theme === 'legacy' ? 1 : 1.4} color={t.grid} />
+      )}
       <Controls showInteractive={false} />
       <LiveMiniMap />
     </ReactFlow>
@@ -67,8 +81,9 @@ function LiveMiniMap() {
     <MiniMap
       pannable
       zoomable
-      nodeColor={(n) => (n.type === 'box' ? 'rgba(120,140,180,0.12)' : STATUS_COLOR[nodeStatus(viewNodes[n.id])])}
-      maskColor="rgba(10,13,20,0.7)"
+      nodeColor={(n) => (n.type === 'box' ? tokens().boxMini : statusColor(nodeStatus(viewNodes[n.id])))}
+      nodeBorderRadius={4}
+      maskColor={tokens().mask}
     />
   );
 }

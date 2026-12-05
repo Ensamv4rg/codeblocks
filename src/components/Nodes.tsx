@@ -32,7 +32,10 @@ export const CardNode = memo(function CardNode({ id, selected }: NodeProps) {
   return (
     <div className={`card status-${status} kind-${node.kind} ${selected ? 'selected' : ''} ${isGroup ? 'collapsed-group' : ''}`}>
       <Handle type="target" position={Position.Left} />
+      <span className="pins" aria-hidden="true" />
+      {selected && <span className="lasso" aria-hidden="true" />}
       <div className="card-head">
+        <span className={`orb status-${status}`} aria-hidden="true" />
         <span className={`kind-tag kind-${node.kind}`}>{KIND_LABEL[node.kind]}</span>
         <span className="card-name" title={node.id}>{node.name}</span>
         {isGroup && (
@@ -90,6 +93,7 @@ export const GroupBox = memo(function GroupBox({ id, selected }: NodeProps) {
   if (!node) return null;
   return (
     <div className={`group-box kind-${node.kind} ${selected ? 'selected' : ''} ${killed ? 'killed' : ''}`}>
+      <span className="screws" aria-hidden="true" />
       <div className="group-head">
         <button
           className="expand-btn nodrag"

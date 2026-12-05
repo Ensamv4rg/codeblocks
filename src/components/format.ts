@@ -1,4 +1,5 @@
 import type { ViewNode } from '../model/tree';
+import { tokens } from '../theme/themes';
 
 export function fmtRps(v: number): string {
   if (!Number.isFinite(v)) return '∞';
@@ -37,10 +38,7 @@ export function nodeStatus(m: ViewNode | undefined): Status {
   return 'ok';
 }
 
-export const STATUS_COLOR: Record<Status, string> = {
-  idle: '#5b6578',
-  ok: '#3ccf91',
-  warn: '#f2b23a',
-  bad: '#ff5d5d',
-  down: '#8a3b46',
-};
+/** The current theme's colour for a status (for SVG/canvas, where CSS variables don't apply). */
+export function statusColor(s: Status): string {
+  return tokens()[s];
+}

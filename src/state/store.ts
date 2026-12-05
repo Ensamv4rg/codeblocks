@@ -5,6 +5,25 @@ import { rollup, Tree, visibleEdges, type ViewEdge, type ViewNode, type VisEdge 
 import type {
   CodeGraph, EdgeOverride, NodeOverride, Scenario, SimParams, Snapshot,
 } from '../model/types';
+import type { EffectsSetting, ModeSetting, ThemeId } from '../theme/themes';
+
+export interface Appearance {
+  theme: ThemeId;
+  mode: ModeSetting;
+  effects: EffectsSetting;
+}
+
+const APPEARANCE_KEY = 'codeblocks.appearance';
+const DEFAULT_APPEARANCE: Appearance = { theme: 'aurora', mode: 'system', effects: 'auto' };
+
+function loadAppearance(): Appearance {
+  try {
+    const raw = JSON.parse(localStorage.getItem(APPEARANCE_KEY) ?? '{}');
+    return { ...DEFAULT_APPEARANCE, ...raw };
+  } catch {
+    return DEFAULT_APPEARANCE;
+  }
+}
 
 export type Selection = { type: 'node' | 'edge'; id: string } | null;
 
@@ -27,6 +46,9 @@ interface AppState {
   edgeOverrides: Record<string, EdgeOverride>;
   running: boolean;
   showLabels: boolean;
+  appearance: Appearance;
+  /** Effects level in use (resolved from appearance.effects and the map size). */
+  fx: 'full' | 'lite' | 'off';
   activeScenario: string | null;
   snapshot: Snapshot | null;
   history: HistoryPoint[];
@@ -44,6 +66,8 @@ interface AppState {
   resetSim(): void;
   setRunning(v: boolean): void;
   setShowLabels(v: boolean): void;
+  setAppearance(a: Partial<Appearance>): void;
+  setFx(fx: 'full' | 'lite' | 'off'): void;
   applySnapshot(s: Snapshot): void;
 }
 
@@ -84,6 +108,8 @@ export const useApp = create<AppState>((set, get) => {
     edgeOverrides: {},
     running: true,
     showLabels: true,
+    appearance: loadAppearance(),
+    fx: 'lite',
     activeScenario: null,
     snapshot: null,
     history: [],
@@ -174,6 +200,20 @@ export const useApp = create<AppState>((set, get) => {
 
     setShowLabels(showLabels) {
       set({ showLabels });
+    },
+
+    setFx(fx) {
+      if (get().fx !== fx) set({ fx });
+    },
+
+    setAppearance(a) {
+      const appearance = { ...get().appearance, ...a };
+      set({ appearance });
+      try {
+        localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance));
+      } catch {
+        /* private mode: keep it for this session */
+      }
     },
 
     applySnapshot(snapshot) {

@@ -3,6 +3,9 @@ import { useApp } from '../state/store';
 import { validateGraph } from '../model/graph';
 import sample from '../samples/shop.graph.json';
 import { ImportDialog } from './ImportDialog';
+import { AppearanceMenu } from './AppearanceMenu';
+import { Icon, Logo } from './Icons';
+import type { Mode } from '../theme/themes';
 
 const params = new URLSearchParams(location.search);
 const linkedRepo = params.get('repo') ?? undefined;
@@ -10,7 +13,7 @@ const linkedRef = params.get('ref') ?? undefined;
 
 const LEVELS = ['Services', 'Modules', 'Functions'];
 
-export function TopBar() {
+export function TopBar({ mode }: { mode: Mode }) {
   const graph = useApp((s) => s.graph);
   const tree = useApp((s) => s.tree);
   const expanded = useApp((s) => s.expanded);
@@ -52,9 +55,13 @@ export function TopBar() {
   return (
     <header className="topbar">
       <div className="brand">
-        <span className="logo">▦</span> codeblocks
+        <Logo />
+        <span>codeblocks</span>
       </div>
-      <div className="graph-name" title={graph.description}>{graph.name}</div>
+      <div className="graph-name" title={graph.description}>
+        <span className="graph-title">{graph.name}</span>
+        {graph.description && <span className="graph-sub">{graph.description}</span>}
+      </div>
       <div className="seg" role="group" aria-label="Zoom level">
         {Array.from({ length: levels }, (_, i) => (
           <button
@@ -66,20 +73,26 @@ export function TopBar() {
           </button>
         ))}
       </div>
-      <label className="check">
-        <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} /> Link labels
-      </label>
+      <button
+        className={`btn icon-btn ${showLabels ? 'on' : ''}`}
+        onClick={() => setShowLabels(!showLabels)}
+        title={showLabels ? 'Hide link labels' : 'Show link labels'}
+        aria-pressed={showLabels}
+      >
+        <Icon name="tag" />
+      </button>
       <div className="spacer" />
       {error && <div className="load-error" onClick={() => setError(null)}>{error}</div>}
       <button className="btn primary" onClick={() => setImportOpen(true)}>
-        Import from GitHub
+        <Icon name="github" /> Import from GitHub
       </button>
-      <button className="btn" onClick={download} title="Download the example graph.json to see the format">
-        Example JSON
+      <button className="btn" onClick={() => fileRef.current?.click()} title="Open a graph.json file">
+        <Icon name="upload" /> Open
       </button>
-      <button className="btn" onClick={() => fileRef.current?.click()}>
-        Open graph.json
+      <button className="btn icon-btn" onClick={download} title="Download the example graph.json to see the format">
+        <Icon name="download" />
       </button>
+      <AppearanceMenu mode={mode} />
       {importOpen && <ImportDialog initialRepo={linkedRepo} initialRef={linkedRef} onClose={() => setImportOpen(false)} />}
       <input
         ref={fileRef}
