@@ -190,6 +190,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tag { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--bg-3); color: var(--muted); }
 .tag.warn { color: var(--warn); }
 .tag.bad { color: var(--bad); }
+.alt-chooser { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 8px; padding: 8px; border: 1px dashed var(--line); border-radius: 8px; }
+.react-flow__edge-path.edge-inactive { animation: none; }
+.alt-chooser .toggle-track { flex-shrink: 0; }
+.alt-chooser .toggle .mono { overflow-wrap: anywhere; font-size: 11px; }
 
 .help ul { margin: 0; padding-left: 16px; line-height: 1.55; color: var(--text-2); }
 .help li { margin-bottom: 6px; }

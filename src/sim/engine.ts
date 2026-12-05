@@ -285,6 +285,11 @@ export class Simulator {
     return Math.max(1, Math.min(MAX_POOL, conc ?? 10));
   }
 
+  /** Alternatives that aren't in use carry no traffic. */
+  private active(e: NEdge): boolean {
+    return this.edgeOv[e.id]?.active ?? (!e.alt || !!e.altDefault);
+  }
+
   private breakerOn(e: NEdge): boolean {
     if (!POOLED.has(e.kind)) return false; // breakers guard network calls, not in-process ones
     return this.edgeOv[e.id]?.breaker ?? (!!e.breaker || this.params.breakerAll);
@@ -404,6 +409,7 @@ export class Simulator {
     const arr: Record<string, number> = {};
     for (const n of this.leaves) arr[n.id] = (this.entryRps.get(n.id) ?? 0) * params.rpsMultiplier;
     for (const e of this.edges) {
+      if (!this.active(e)) continue;
       const calls = callsPer(e, params.n);
       const attempts = PE[e.id]?.attempts ?? 1;
       const runP = PE[e.id]?.runP ?? 1;
@@ -462,6 +468,10 @@ export class Simulator {
         pStale: number; state?: BreakerState;
       }[] = [];
       for (const e of this.out.get(id) ?? []) {
+        if (!this.active(e)) {
+          E[e.id] = { rps: 0, latencyMs: 0, pTimeout: 0, pFail: 0, attempts: 0, inactive: true };
+          continue;
+        }
         const child = P[e.to];
         const eo = this.edgeOv[e.id] ?? {};
         const nCalls = callsPer(e, params.n);

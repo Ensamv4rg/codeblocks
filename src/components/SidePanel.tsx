@@ -7,7 +7,7 @@ import { fmtMs, fmtPct, fmtRps, nodeStatus, statusColor } from './format';
 import { tokens } from '../theme/themes';
 import { KIND_LABEL } from './Nodes';
 import { Icon } from './Icons';
-import type { EntryMetrics, NodeOverride, Scenario, SimEvent } from '../model/types';
+import type { EntryMetrics, GraphEdge, NodeOverride, Scenario, SimEvent } from '../model/types';
 
 // Stable fallbacks so store selectors don't return a new object every time.
 const NO_OVERRIDE: NodeOverride = {};
@@ -627,9 +627,15 @@ function EdgeSection({ id }: { id: string }) {
               {e.callsComplexity && <span className="tag warn">{e.callsComplexity} calls per request</span>}
               {e.confidence === 'maybe' && <span className="tag warn">maybe</span>}
               {e.breaker && <span className="tag">circuit breaker</span>}
+              {e.alt && (ov.active ?? !!e.altDefault
+                ? <span className="tag">alternative · in use</span>
+                : <span className="tag warn">alternative · not in use</span>)}
               {m?.breaker && m.breaker !== 'closed' && <span className={`tag ${m.breaker === 'open' ? 'bad' : 'warn'}`}>breaker {m.breaker}</span>}
             </div>
             {e.note && <p className="desc small">{e.note}</p>}
+            {e.alt && (
+              <AltChooser edge={e} siblings={edges.filter((x) => x.alt === e.alt)} />
+            )}
             {m && (
               <div className="kv">
                 <span>Throughput</span>
@@ -696,6 +702,44 @@ function EdgeSection({ id }: { id: string }) {
         );
       })}
     </section>
+  );
+}
+
+/** Calls through an interface: pick which implementations run (one per environment, or several). */
+function AltChooser({ edge, siblings }: { edge: GraphEdge & { id: string }; siblings: (GraphEdge & { id: string })[] }) {
+  const overrides = useApp((s) => s.edgeOverrides);
+  const setOv = useApp((s) => s.setEdgeOverride);
+  const byId = useApp((s) => s.tree.byId);
+  const on = (x: GraphEdge & { id: string }) => overrides[x.id]?.active ?? !!x.altDefault;
+  // Class.method: the implementations usually share the method name.
+  const label = (to: string) => {
+    const n = byId.get(to);
+    const parent = n?.parent ? byId.get(n.parent) : undefined;
+    return parent && parent.kind === 'class' ? `${parent.name}.${n!.name}` : (to.split('/').pop() ?? to).replace(/^[^#]*#/, '');
+  };
+  const only = () => {
+    for (const x of siblings) setOv(x.id, { active: x.id === edge.id ? true : false });
+  };
+  return (
+    <div className="alt-chooser">
+      <div className="muted small">
+        Only one of these implementations runs for this call. The scanner assumed {label(siblings.find((x) => x.altDefault)?.to ?? '')} (from the DI
+        registrations and names); switch them to see another environment.
+      </div>
+      {siblings.map((x) => (
+        <Toggle
+          key={x.id}
+          label={<span className={x.id === edge.id ? 'mono' : 'mono muted'}>{label(x.to)}</span>}
+          checked={on(x)}
+          onChange={(v) => setOv(x.id, { active: v })}
+        />
+      ))}
+      {siblings.length > 1 && (
+        <button className="btn small-btn" onClick={only} disabled={on(edge) && siblings.every((x) => x.id === edge.id || !on(x))}>
+          Use only this one
+        </button>
+      )}
+    </div>
   );
 }
 

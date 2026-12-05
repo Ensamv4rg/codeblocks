@@ -812,6 +812,7 @@
       "to": "orders/src/main/java/shop/orders/FakePaymentGateway.charge",
       "kind": "call",
       "confidence": "maybe",
+      "alt": "orders/src/main/java/shop/orders/OrderController.createOrder#PaymentGateway.charge",
       "note": "dynamic dispatch on PaymentGateway: one of 2 implementations"
     },
     {
@@ -819,6 +820,8 @@
       "to": "orders/src/main/java/shop/orders/HttpPaymentGateway.charge",
       "kind": "call",
       "confidence": "maybe",
+      "alt": "orders/src/main/java/shop/orders/OrderController.createOrder#PaymentGateway.charge",
+      "altDefault": true,
       "note": "dynamic dispatch on PaymentGateway: one of 2 implementations"
     },
     {
