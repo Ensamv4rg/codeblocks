@@ -20,6 +20,7 @@ interface AppState {
   baseParams: SimParams;
   expanded: Set<string>;
   visEdges: VisEdge[];
+  visEdgeById: Record<string, VisEdge>;
   selection: Selection;
   params: SimParams;
   nodeOverrides: Record<string, NodeOverride>;
@@ -60,8 +61,9 @@ function clean<T extends object>(o: T): T {
 export const useApp = create<AppState>((set, get) => {
   const derive = (tree: Tree, expanded: Set<string>, snapshot: Snapshot | null) => {
     const visEdges = visibleEdges(tree, expanded);
+    const visEdgeById = Object.fromEntries(visEdges.map((e) => [e.id, e]));
     const view = snapshot ? rollup(tree, expanded, visEdges, snapshot) : { nodes: {}, edges: {} };
-    return { visEdges, viewNodes: view.nodes, viewEdges: view.edges };
+    return { visEdges, visEdgeById, viewNodes: view.nodes, viewEdges: view.edges };
   };
 
   const pushOverrides = () => {
@@ -75,6 +77,7 @@ export const useApp = create<AppState>((set, get) => {
     baseParams: DEFAULT_PARAMS,
     expanded: new Set(),
     visEdges: [],
+    visEdgeById: {},
     selection: null,
     params: DEFAULT_PARAMS,
     nodeOverrides: {},
@@ -187,4 +190,30 @@ export const useApp = create<AppState>((set, get) => {
   };
 });
 
-worker.onmessage = (ev: MessageEvent<Snapshot>) => useApp.getState().applySnapshot(ev.data);
+// Apply at most one snapshot per ~200ms and only when the browser is ready to
+// paint, so large graphs don't fall behind the simulation.
+const MIN_APPLY_MS = 200;
+let latest: Snapshot | null = null;
+let scheduled = false;
+let lastApply = 0;
+const flush = () => {
+  scheduled = false;
+  if (!latest) return;
+  const wait = MIN_APPLY_MS - (performance.now() - lastApply);
+  if (wait > 0) {
+    scheduled = true;
+    setTimeout(() => requestAnimationFrame(flush), wait);
+    return;
+  }
+  const snap = latest;
+  latest = null;
+  lastApply = performance.now();
+  useApp.getState().applySnapshot(snap);
+};
+worker.onmessage = (ev: MessageEvent<Snapshot>) => {
+  latest = ev.data;
+  if (!scheduled) {
+    scheduled = true;
+    requestAnimationFrame(flush);
+  }
+};

@@ -61,6 +61,19 @@ export class Tree {
     return s;
   }
 
+  private boundaryCache = new Map<string, Set<string>>();
+
+  /** Leaves under `id` that receive traffic from outside it (cached: depends only on the tree). */
+  boundary(id: string): Set<string> {
+    let b = this.boundaryCache.get(id);
+    if (b) return b;
+    const leafSet = new Set(this.leavesUnder.get(id) ?? [id]);
+    b = new Set<string>();
+    for (const e of this.edges) if (leafSet.has(e.to) && !leafSet.has(e.from)) b.add(e.to);
+    this.boundaryCache.set(id, b);
+    return b;
+  }
+
   isVisible(id: string, expanded: Set<string>): boolean {
     return (this.ancestors.get(id) ?? []).every((a) => expanded.has(a));
   }
@@ -116,13 +129,20 @@ export interface ViewEdge {
   targetDown: boolean;
 }
 
+const edgeIndex = new WeakMap<Tree, Map<string, NEdge>>();
+
 export function rollup(
   tree: Tree,
   expanded: Set<string>,
   visEdges: VisEdge[],
   snap: Snapshot,
 ): { nodes: Record<string, ViewNode>; edges: Record<string, ViewEdge> } {
-  const edgeById = new Map(tree.edges.map((e) => [e.id, e]));
+  let edgeById = edgeIndex.get(tree);
+  if (!edgeById) {
+    edgeById = new Map(tree.edges.map((e) => [e.id, e]));
+    edgeIndex.set(tree, edgeById);
+  }
+  const entryByTarget = new Map(snap.entries.map((x) => [x.target, x]));
   const edges: Record<string, ViewEdge> = {};
   for (const v of visEdges) {
     let rps = 0, lat = 0, pFail = 0, pTimeout = 0, targetDown = false;
@@ -130,7 +150,7 @@ export function rollup(
       const m = snap.edges[id];
       const le = edgeById.get(id)!;
       if (le.from === CLIENT_ID) {
-        const entry = snap.entries.find((x) => x.target === le.to);
+        const entry = entryByTarget.get(le.to);
         const tm = snap.nodes[le.to];
         rps += entry?.rps ?? 0;
         lat = Math.max(lat, tm?.latencyMs ?? 0);
@@ -169,10 +189,8 @@ export function rollup(
     }
 
     const leaves = tree.leavesUnder.get(id) ?? [id];
-    const leafSet = new Set(leaves);
     // Leaves that receive traffic from outside this group: they define its latency/errors.
-    const boundary = new Set<string>();
-    for (const e of tree.edges) if (leafSet.has(e.to) && !leafSet.has(e.from)) boundary.add(e.to);
+    const boundary = tree.boundary(id);
 
     let lat = 0, err = 0, util: number | null = null, backlog = 0, capacity = Infinity;
     let downCount = 0, degraded = false, unknown = false, wSum = 0;

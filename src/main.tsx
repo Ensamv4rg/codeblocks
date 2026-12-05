@@ -11,6 +11,9 @@ const { graph, errors } = validateGraph(sample);
 if (!graph) throw new Error(`Sample graph is invalid: ${errors.join(' ')}`);
 useApp.getState().loadGraph(graph);
 
+// Dev builds only: inspect the store from the browser console.
+if (import.meta.env.DEV) (window as unknown as { codeblocks: typeof useApp }).codeblocks = useApp;
+
 // ?graph=<url> loads a graph.json from a URL instead of the built-in example.
 const url = new URLSearchParams(location.search).get('graph');
 if (url) {

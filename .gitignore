@@ -8,3 +8,6 @@ dist
 # scanner build output
 scanner/codeblocks-scan
 scanner/*.exe
+
+# graphs of private projects, never committed
+public/local/

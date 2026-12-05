@@ -41,7 +41,7 @@
       "description": "Handles GET /products. Including what it calls: O(n^2).",
       "src": "catalog/app/main.py:13",
       "cost": {
-        "complexity": "O(n)"
+        "complexity": "O(1)"
       },
       "concurrency": 32
     },

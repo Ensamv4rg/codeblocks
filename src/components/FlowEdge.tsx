@@ -11,8 +11,10 @@ import { fmtMs, fmtRps } from './format';
 export const FlowEdge = memo(function FlowEdge(props: EdgeProps) {
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected } = props;
   const m = useApp((s) => s.viewEdges[id]);
-  const vis = useApp((s) => s.visEdges.find((e) => e.id === id));
+  const vis = useApp((s) => s.visEdgeById[id]);
   const showLabels = useApp((s) => s.showLabels);
+  // Fewer particles per link on big maps keeps the animation smooth.
+  const maxParticles = useApp((s) => (s.visEdges.length > 300 ? 1 : s.visEdges.length > 120 ? 3 : 8));
 
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
 
@@ -26,7 +28,7 @@ export const FlowEdge = memo(function FlowEdge(props: EdgeProps) {
   const width = 1.2 + Math.min(5, Math.log10(rps + 1) * 1.3);
   // Quantize so the animation only restarts when the bucket changes.
   const dur = Math.round(Math.min(7, Math.max(0.7, 0.6 + Math.log10(lat + 1) * 1.1)) * 4) / 4;
-  const count = rps <= 0.01 ? 0 : Math.min(8, Math.max(1, Math.round(Math.log10(rps + 1) * 2.2)));
+  const count = rps <= 0.01 ? 0 : Math.min(maxParticles, Math.max(1, Math.round(Math.log10(rps + 1) * 2.2)));
 
   const dash = vis?.async ? '7 5' : vis?.maybe ? '2 5' : undefined;
 

@@ -13,6 +13,10 @@ import (
 // and walks its body with that multiplier.
 func (w *walker) visitLoop(n *ts.Node, c ctx) {
 	factor, unknown := w.loopFactor(n)
+	if strings.HasPrefix(unknown, "background loop") {
+		// A job loop runs once per tick, not n times per request: model one iteration.
+		factor = ir.O1
+	}
 	inner := c
 	inner.mult = c.mult.Mul(factor)
 	if c.fn != nil {
@@ -47,6 +51,7 @@ var (
 	constBoundRe = regexp.MustCompile(`^[^;]*[<>]=?\s*\(?-?\d+\)?\s*$`)
 	infiniteRe   = regexp.MustCompile(`^\(?\s*(True|true|1)\s*\)?$`)
 	iteratorRe   = regexp.MustCompile(`(?i)queue|stack|heap|frontier|worklist|pending|todo|deque|isEmpty|empty\(\)|Count\s*>\s*0|\.length|\blen\(|hasNext|\.next\(|\bRead\w*\(|readLine|MoveNext|!=\s*(null|None|nullptr|NULL)|is not None|\bnode\b|\bcur(rent)?\b|\bit\b|\biter\b|\bline\b`)
+	backgroundRe = regexp.MustCompile(`(?i)WaitForNextTick|IsCancellationRequested|SafeWait|isInterrupted|stopping|running|alive|\bstop\w*|cancel`)
 	counterRe    = regexp.MustCompile(`\+\+|--|\+=\s*1\b|-=\s*1\b`)
 	compareRe    = regexp.MustCompile(`[<>]=?`)
 )
@@ -82,7 +87,7 @@ func (w *walker) loopFactor(n *ts.Node) (ir.Cost, string) {
 			return ir.ON, "for(;;) loop runs until something inside breaks out of it"
 		case halvingRe.MatchString(header):
 			return ir.OLogN, ""
-		case constBoundRe.MatchString(cond) && !strings.Contains(cond, "."):
+		case constantConjunct(cond):
 			return ir.O1, ""
 		}
 		return ir.ON, ""
@@ -99,8 +104,22 @@ func (w *walker) loopFactor(n *ts.Node) (ir.Cost, string) {
 		case compareRe.MatchString(cond) && counterRe.MatchString(body):
 			return ir.ON, ""
 		}
+		if backgroundRe.MatchString(cond) {
+			return ir.ON, "background loop: runs until cancelled (periodic job or listener)"
+		}
 		return ir.ON, "loop bound depends on runtime data: while " + clip(cond, 60)
 	}
+}
+
+// constantConjunct: i < 10, or i < 50 && more() (the constant part caps the loop).
+func constantConjunct(cond string) bool {
+	for _, part := range regexp.MustCompile(`&&|\band\b`).Split(cond, -1) {
+		part = strings.TrimSpace(strings.Trim(strings.TrimSpace(part), "()"))
+		if constBoundRe.MatchString(part) && !strings.Contains(part, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // iterableFactor: iterating a literal or a constant range is O(1); anything else is O(n).

@@ -101,15 +101,15 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 
 	if c.Recv == "" {
 		if f.Class != "" {
-			if t := p.method(svc, f.Class, c.Name, 0); len(t) > 0 {
+			if t := p.method(svc, f.Class, c.Name, 0, len(c.Args)); len(t) > 0 {
 				return t, ""
 			}
 		}
 		if fns := p.topFns[file][c.Name]; len(fns) > 0 {
-			return certain(fns[:1]), ""
+			return certain([]*ir.Func{pick(fns, len(c.Args))}), ""
 		}
 		if fns := p.imported(file, c.Name); len(fns) > 0 {
-			return certain(fns[:1]), ""
+			return certain([]*ir.Func{pick(fns, len(c.Args))}), ""
 		}
 		if fns := p.svcFns[svc][c.Name]; len(fns) == 1 {
 			return certain(fns), ""
@@ -134,9 +134,21 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 	}
 
 	switch {
+	case (root == "base" || root == "super") && len(parts) == 1:
+		// base.OnAppearing() / super.save(): only the base classes, never a guess.
+		if cls != nil {
+			for _, b := range cls.Bases {
+				if t := p.method(svc, b, c.Name, 0, len(c.Args)); len(t) > 0 {
+					return t, ""
+				}
+			}
+		}
+		return nil, ""
+	case root == "super" && len(parts) == 2 && f.File.Lang == "python": // super().save()
+		return nil, ""
 	case (root == "self" || root == "this") && len(parts) == 1:
 		if f.Class != "" {
-			return p.method(svc, f.Class, c.Name, 0), ""
+			return p.method(svc, f.Class, c.Name, 0, len(c.Args)), ""
 		}
 	case (root == "self" || root == "this") && len(parts) == 2:
 		recvType = typeOf(parts[1])
@@ -151,7 +163,7 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 				if im.Alias == root {
 					for _, tf := range p.filesFor(file, im.Source) {
 						if fns := p.topFns[tf][c.Name]; len(fns) > 0 {
-							return certain(fns[:1]), ""
+							return certain([]*ir.Func{pick(fns, len(c.Args))}), ""
 						}
 					}
 				}
@@ -159,13 +171,15 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 		}
 	}
 	if recvType != "" {
-		if t := p.dispatch(svc, recvType, c.Name); len(t) > 0 {
+		if t := p.dispatch(svc, recvType, c.Name, len(c.Args)); len(t) > 0 {
 			return t, recvType
 		}
 		return nil, recvType
 	}
-	// Unknown receiver: guess from the method name if it is distinctive.
-	if root == "self" || root == "this" || genericNames[c.Name] || len(c.Name) < 4 {
+	// Unknown receiver: guess from the method name if it is distinctive. A
+	// capitalised receiver we don't know is a library class (UIApplication.Main).
+	// A longer chain (_hub.Clients.All) is almost always a library object.
+	if root == "self" || root == "this" || genericNames[c.Name] || len(c.Name) < 4 || startsUpper(root) || root == "super()" || len(parts) > 2 {
 		return nil, ""
 	}
 	if fns := p.byName[svc][c.Name]; len(fns) >= 1 && len(fns) <= 3 {
@@ -173,6 +187,24 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 	}
 	return nil, ""
 }
+
+// pick chooses among overloads the one whose parameter count fits the call
+// (optional parameters make this approximate), falling back to the first.
+func pick(fns []*ir.Func, argc int) *ir.Func {
+	for _, f := range fns {
+		if len(f.Params) == argc {
+			return f
+		}
+	}
+	for _, f := range fns {
+		if len(f.Params) > argc {
+			return f
+		}
+	}
+	return fns[0]
+}
+
+func startsUpper(s string) bool { return s != "" && s[0] >= 'A' && s[0] <= 'Z' }
 
 func certain(fns []*ir.Func) []target {
 	out := make([]target, len(fns))
@@ -191,16 +223,16 @@ func maybe(fns []*ir.Func, note string) []target {
 }
 
 // method looks a method up on a class and its base classes.
-func (p *project) method(svc *discover.Service, class, name string, depth int) []target {
+func (p *project) method(svc *discover.Service, class, name string, depth, argc int) []target {
 	if depth > 6 {
 		return nil
 	}
 	if fns := p.methods[svc][class][name]; len(fns) > 0 {
-		return certain(fns[:1])
+		return certain([]*ir.Func{pick(fns, argc)})
 	}
 	for _, c := range p.classes[svc][class] {
 		for _, b := range c.Bases {
-			if t := p.method(svc, b, name, depth+1); len(t) > 0 {
+			if t := p.method(svc, b, name, depth+1, argc); len(t) > 0 {
 				return t
 			}
 		}
@@ -210,8 +242,8 @@ func (p *project) method(svc *discover.Service, class, name string, depth int) [
 
 // dispatch resolves a call on a value of type typ. Calls through an interface
 // with several implementations become "maybe" edges to each of them.
-func (p *project) dispatch(svc *discover.Service, typ, name string) []target {
-	if t := p.method(svc, typ, name, 0); len(t) > 0 {
+func (p *project) dispatch(svc *discover.Service, typ, name string, argc int) []target {
+	if t := p.method(svc, typ, name, 0, argc); len(t) > 0 {
 		return t
 	}
 	var fns []*ir.Func
@@ -222,7 +254,7 @@ func (p *project) dispatch(svc *discover.Service, typ, name string) []target {
 		}
 		for _, sub := range p.impls[svc][base] {
 			if m := p.methods[svc][sub][name]; len(m) > 0 {
-				fns = append(fns, m[0])
+				fns = append(fns, pick(m, argc))
 			}
 			walk(sub, depth+1)
 		}

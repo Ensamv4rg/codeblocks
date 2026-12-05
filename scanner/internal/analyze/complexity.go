@@ -17,8 +17,7 @@ var libCost = func() map[string]ir.Cost {
 	}
 	for _, n := range []string{"index", "indexOf", "lastIndexOf", "includes", "contains", "Contains", "IndexOf",
 		"join", "Join", "reverse", "Reverse", "reversed", "copy", "slice", "split", "Split", "replace", "Replace",
-		"sum", "Sum", "min", "max", "Min", "Max", "list", "ToList", "ToArray", "toArray", "loads", "dumps",
-		"stringify", "Serialize", "Deserialize", "readValue", "writeValueAsString", "accumulate", "inplace_merge",
+		"sum", "Sum", "min", "max", "Min", "Max", "list", "ToList", "ToArray", "toArray", "accumulate", "inplace_merge",
 		"merge", "count", "Count", "Distinct", "distinct", "set", "dict", "tuple", "filter", "map", "zip",
 		"enumerate", "concat", "Concat", "flat", "fill", "unique", "deepcopy", "deepClone", "structuredClone",
 		"ToDictionary", "toList", "collect", "find_if", "count_if", "remove_if", "copy_if", "transform"} {

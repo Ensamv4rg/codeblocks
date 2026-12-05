@@ -17,7 +17,8 @@ import (
 func main() {
 	out := flag.String("o", "graph.json", "output file (- for stdout)")
 	name := flag.String("name", "", "graph name (default: the repository folder name)")
-	rps := flag.Float64("rps", 10, "requests per second given to each entrypoint")
+	rps := flag.Float64("rps", 10, "requests per second given to each HTTP route entrypoint")
+	clientRps := flag.Float64("client-rps", 1, "requests per second given to each client-app action (a function that leads to another service's API)")
 	conc := flag.Int("concurrency", 32, "concurrency given to each request handler")
 	n := flag.Float64("n", 20, "default input size used to evaluate complexities")
 	tests := flag.Bool("include-tests", false, "include test files and directories")
@@ -48,7 +49,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "codeblocks-scan:", err)
 		os.Exit(1)
 	}
-	g, st := analyze.Build(svcs, rootCfg, analyze.Options{Name: *name, EntryRps: *rps, Concurrency: *conc, N: *n})
+	g, st := analyze.Build(svcs, rootCfg, analyze.Options{Name: *name, EntryRps: *rps, ClientRps: *clientRps, Concurrency: *conc, N: *n})
 
 	data, err := json.MarshalIndent(g, "", "  ")
 	if err != nil {
@@ -81,6 +82,7 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "\n  %d services, %d functions, %d routes, %d entrypoints, %d links\n", st.Services, st.Functions, st.Routes, st.Entrypoints, st.Edges)
 	fmt.Fprintf(os.Stderr, "  calls: %d resolved in the project (%d uncertain), %d to databases/caches/queues/APIs, %d left out (libraries)\n", st.CallsResolved, st.CallsMaybe, st.CallsExternal, st.CallsUnresolved)
+	fmt.Fprintf(os.Stderr, "  %d HTTP wrapper functions found (their callers' URLs are followed)\n", st.Wrappers)
 	fmt.Fprintf(os.Stderr, "  %d functions with complexity \"?\" (bound not provable)\n", st.Unknown)
 	for _, d := range st.DroppedCycleEdges {
 		fmt.Fprintf(os.Stderr, "  dropped %s (it closes a cycle)\n", d)

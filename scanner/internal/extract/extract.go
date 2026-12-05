@@ -43,6 +43,7 @@ type ctx struct {
 	mult     ir.Cost
 	fallback bool
 	ret      uintptr // enclosing return statement
+	cond     bool    // inside a branch that may not run
 }
 
 func (w *walker) text(n *ts.Node) string {
@@ -118,6 +119,17 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 		return
 	case sp.try[k]:
 		w.visitTry(n, c)
+		return
+	case branchKinds[k] && c.fn != nil:
+		// The condition always runs; the branches may not.
+		condNode := n.ChildByFieldName("condition")
+		for _, ch := range named(n) {
+			inner := c
+			if condNode == nil || ch.Id() != condNode.Id() {
+				inner.cond = true
+			}
+			w.visit(ch, inner)
+		}
 		return
 	case sp.decorator[k], k == "modifiers":
 		return // collected by the definition they belong to
@@ -294,7 +306,18 @@ func (w *walker) params(n *ts.Node, fn *ir.Func, cl *ir.Class) {
 			d = d.ChildByFieldName("declarator")
 		}
 	}
+	if ps == nil && w.sp.lambda[n.Kind()] { // x => ... (single bare parameter)
+		if p := n.ChildByFieldName("parameter"); p != nil {
+			fn.Params = append(fn.Params, w.text(p))
+		}
+	}
 	for _, p := range named(ps) {
+		if w.sp.skip[p.Kind()] {
+			continue
+		}
+		if pn := w.declName(p); pn != "" && !(len(fn.Params) == 0 && (pn == "self" || pn == "cls")) {
+			fn.Params = append(fn.Params, pn)
+		}
 		if !w.sp.paramDecl[p.Kind()] {
 			continue
 		}
@@ -604,6 +627,15 @@ func (w *walker) visitImport(n *ts.Node) {
 	}
 }
 
+// Statements whose parts run only sometimes.
+var branchKinds = map[string]bool{
+	"if_statement": true, "conditional_expression": true, "ternary_expression": true,
+	"switch_statement": true, "switch_expression": true, "match_statement": true,
+	"switch_block_statement_group": true, "switch_section": true, "case_statement": true,
+	"switch_case": true, "switch_default": true, "case_clause": true, "elif_clause": true,
+	"else_clause": true,
+}
+
 var iterMethods = map[string]ir.Cost{
 	"map": ir.ON, "forEach": ir.ON, "filter": ir.ON, "reduce": ir.ON, "some": ir.ON, "every": ir.ON,
 	"find": ir.ON, "findIndex": ir.ON, "flatMap": ir.ON, "sort": ir.ONLogN, "sorted": ir.ONLogN,
@@ -705,10 +737,12 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 	if c.fn != nil && name != "" {
 		call := &ir.Call{
 			Name: name, Recv: normRecv(recv), Mult: c.mult, Fallback: c.fallback, Line: line(n), ReturnID: c.ret,
-			AllText: w.text(args),
+			Conditional: c.cond,
+			AllText:     w.text(args),
 		}
 		for _, a := range argNodes {
 			call.Args = append(call.Args, w.text(a))
+			call.ArgStrs = append(call.ArgStrs, w.strings(a))
 			if w.sp.lambda[a.Kind()] {
 				call.Callback = true
 			}
@@ -716,7 +750,7 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 		if len(argNodes) > 0 {
 			call.Strings = w.strings(argNodes[0])
 		}
-		if name == "subscribe" || name == "Subscribe" || name == "KafkaConsumer" {
+		if isConsumerCall(name, recv) {
 			c.fn.Consumes = append(c.fn.Consumes, topics(call)...)
 		}
 		c.fn.Calls = append(c.fn.Calls, call)
@@ -748,7 +782,26 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 	}
 }
 
-var topicRe = regexp.MustCompile(`(?i)topics?['"]?\s*[:=]\s*\[?\s*['"]([^'"]+)['"]`)
+var (
+	topicRe       = regexp.MustCompile(`(?i)topics?['"]?\s*[:=]\s*\[?\s*['"]([^'"]+)['"]`)
+	brokerRecvRe  = regexp.MustCompile(`(?i)consumer|kafka|queue|channel|bus|broker|pubsub|nats|redis|mq|amqp|sqs|subscriber`)
+	realtimeRecv  = regexp.MustCompile(`(?i)hub|connection|socket|\bio\b`)
+	stringStartRe = regexp.MustCompile("^[$@fbru]*[\"'`]")
+)
+
+// isConsumerCall: consumer.subscribe('topic'), KafkaConsumer('topic'), hubConnection.On("Event", ...).
+// Rx-style observable.Subscribe(x => ...) is not a queue.
+func isConsumerCall(name, recv string) bool {
+	switch name {
+	case "subscribe", "Subscribe":
+		return brokerRecvRe.MatchString(recv)
+	case "KafkaConsumer":
+		return true
+	case "On", "on":
+		return realtimeRecv.MatchString(recv)
+	}
+	return false
+}
 
 func topics(c *ir.Call) []string {
 	if m := topicRe.FindAllStringSubmatch(c.AllText, -1); m != nil {
@@ -758,7 +811,10 @@ func topics(c *ir.Call) []string {
 		}
 		return out
 	}
-	return c.Strings
+	if len(c.Args) > 0 && stringStartRe.MatchString(c.Args[0]) {
+		return c.Strings[:1]
+	}
+	return nil
 }
 
 func (w *walker) visitTry(n *ts.Node, c ctx) {
@@ -770,7 +826,13 @@ func (w *walker) visitTry(n *ts.Node, c ctx) {
 	}
 	for _, ch := range named(n) {
 		k := ch.Kind()
-		if w.sp.catch[k] || strings.HasPrefix(k, "finally") || k == "else_clause" {
+		if w.sp.catch[k] {
+			inner := c
+			inner.cond = true // error handling runs only on failure
+			w.visit(ch, inner)
+			continue
+		}
+		if strings.HasPrefix(k, "finally") || k == "else_clause" {
 			w.visit(ch, c)
 			continue
 		}
@@ -852,5 +914,5 @@ func normRecv(r string) string {
 	r = strings.TrimSpace(r)
 	r = strings.TrimPrefix(r, "await ")
 	r = strings.NewReplacer("->", ".", "::", ".", "?.", ".", "!.", ".").Replace(r)
-	return r
+	return strings.TrimRight(r, "!?") // _engine!.Start() / maybe?.Start()
 }

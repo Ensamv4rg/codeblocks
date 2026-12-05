@@ -45,6 +45,7 @@ type Func struct {
 	Line       int
 	Decorators []string
 	Vars       map[string]string // params and locals -> type
+	Params     []string          // parameter names in order (without self/this)
 	Calls      []*Call
 	Loops      []Cost // cost multiplier inside each loop body
 	Unknown    []string
@@ -58,12 +59,15 @@ type Call struct {
 	Name     string
 	Recv     string // receiver expression, "" for a plain call
 	Args     []string
-	Strings  []string // string literals in the first argument
-	AllText  string   // full argument list text
-	Mult     Cost     // product of the loops around the call
-	Fallback bool     // inside a try whose handler swallows the error
+	Strings  []string   // string literals in the first argument
+	ArgStrs  [][]string // string literals in each argument
+	AllText  string     // full argument list text
+	Mult     Cost       // product of the loops around the call
+	Fallback bool       // inside a try whose handler swallows the error
 	Line     int
 	Callback bool // has an inline function argument (map/forEach/filter...)
+	// Inside an if/else, switch case, ternary or catch: it may not run on every request.
+	Conditional bool
 	// Id of the return statement the call is part of (0 if none). Recursive calls
 	// returned from different statements are alternatives: only one runs.
 	ReturnID uintptr

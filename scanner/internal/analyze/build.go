@@ -17,6 +17,7 @@ type Options struct {
 	EntryRps    float64
 	Concurrency int
 	N           float64
+	ClientRps   float64 // request rate for client-app entrypoints (user actions)
 }
 
 // Stats summarises a scan for the command line.
@@ -24,12 +25,14 @@ type Stats struct {
 	Services, Files, Functions, Edges, Routes, Entrypoints    int
 	CallsResolved, CallsMaybe, CallsExternal, CallsUnresolved int
 	Unknown                                                   int
+	Wrappers                                                  int
 	DroppedCycleEdges                                         []string
 }
 
 type edgeAgg struct {
 	e         *graph.Edge
 	constCnt  int
+	condCnt   int
 	loopMult  ir.Cost
 	inLoop    bool
 	allMaybe  bool
@@ -193,7 +196,11 @@ func (b *builder) edge(from, to, kind string, c *ir.Call, maybe bool, note strin
 	}
 	if c != nil {
 		if c.Mult.IsConst() {
-			a.constCnt++
+			if c.Conditional {
+				a.condCnt++
+			} else {
+				a.constCnt++
+			}
 		} else {
 			a.inLoop = true
 			a.loopMult = ir.Max(a.loopMult, c.Mult)
@@ -250,6 +257,18 @@ func (b *builder) cacheNode(s *discover.Service) string {
 }
 
 func (b *builder) queueNode(s *discover.Service, topic string) string {
+	return b.channelNode(s, topic, "")
+}
+
+// channelNode names a queue topic or real-time channel after its broker.
+func (b *builder) channelNode(s *discover.Service, topic, fixed string) string {
+	if fixed != "" {
+		id := strings.ToLower(strings.ReplaceAll(fixed, ".", ""))
+		if topic == "" {
+			return b.infra("queue:"+id, fixed, "queue", "queue", 0)
+		}
+		return b.infra("queue:"+id+":"+topic, fixed+": "+topic, "queue", "queue", 0)
+	}
 	fl := b.queueFl[s]
 	if fl == nil {
 		fl = pickFlavor(queueFlavors, serviceText(s), b.p.rootCfg)
@@ -264,8 +283,210 @@ func (b *builder) queueNode(s *discover.Service, topic string) string {
 	return b.infra("queue:"+topic, fl.name+": "+topic, "queue", "queue", 0)
 }
 
+type resolution struct {
+	targets []target
+	link    *link
+}
+
+func (b *builder) resolveAll() map[*ir.Call]*resolution {
+	res := map[*ir.Call]*resolution{}
+	for _, s := range b.p.services {
+		for _, f := range s.Files {
+			for _, fn := range f.Funcs {
+				for _, c := range fn.Calls {
+					targets, recvType := b.p.resolve(fn, c)
+					r := &resolution{targets: targets}
+					if len(targets) == 0 {
+						r.link = b.p.classify(fn, c, recvType)
+					}
+					res[c] = r
+				}
+			}
+		}
+	}
+	return res
+}
+
+// wrapper describes a function that makes an HTTP request to a URL its caller passes in,
+// e.g. ApiClient.GetAsync(path) -> SendAsync(HttpMethod.Get, path) -> HttpClient.SendAsync.
+type wrapper struct {
+	urlIdx    int      // parameter holding the URL or path
+	methodIdx int      // parameter holding the HTTP method, -1 if none
+	method    string   // fixed HTTP method, "" if it comes from methodIdx
+	fn        *ir.Func // the innermost wrapper, where timeouts and retries are configured
+}
+
+var (
+	urlParamRe    = regexp.MustCompile(`(?i)^(path|url|uri|endpoint|route|relative\w*|resource\w*|request_?uri|href|link|api_?path)$`)
+	methodParamRe = regexp.MustCompile(`(?i)^(method|verb|http_?method)$`)
+	verbPrefixRe  = regexp.MustCompile(`^(?i)(get|post|put|delete|patch)`)
+	httpMethodArg = regexp.MustCompile(`HttpMethod\.(\w+)|^['"](?i:(get|post|put|delete|patch))['"]$|method\s*[:=]\s*['"](\w+)`)
+)
+
+func indexOf(xs []string, x string) int {
+	for i, y := range xs {
+		if y == x {
+			return i
+		}
+	}
+	return -1
+}
+
+func verbOf(name string) string {
+	if m := verbPrefixRe.FindStringSubmatch(name); m != nil {
+		return strings.ToUpper(m[1])
+	}
+	return ""
+}
+
+func methodFromArg(arg string) string {
+	if m := httpMethodArg.FindStringSubmatch(strings.TrimSpace(arg)); m != nil {
+		for _, g := range m[1:] {
+			if g != "" {
+				return strings.ToUpper(g)
+			}
+		}
+	}
+	return ""
+}
+
+func (b *builder) findWrappers(res map[*ir.Call]*resolution) map[*ir.Func]*wrapper {
+	w := map[*ir.Func]*wrapper{}
+	var all []*ir.Func
+	for _, s := range b.p.services {
+		for _, f := range s.Files {
+			all = append(all, f.Funcs...)
+		}
+	}
+	// Base case: an HTTP call with no literal URL, in a function with a URL-like parameter.
+	for _, fn := range all {
+		for _, c := range fn.Calls {
+			l := res[c].link
+			if l == nil || l.kind != linkHTTP || strings.TrimSpace(l.url) != "" {
+				continue
+			}
+			for i, p := range fn.Params {
+				if urlParamRe.MatchString(p) {
+					mi := -1
+					for j, q := range fn.Params {
+						if methodParamRe.MatchString(q) {
+							mi = j
+						}
+					}
+					w[fn] = &wrapper{urlIdx: i, methodIdx: mi, method: verbOf(fn.Name), fn: fn}
+					break
+				}
+			}
+			if w[fn] != nil {
+				break
+			}
+		}
+	}
+	// Functions that pass one of their parameters on as a wrapper's URL are wrappers too.
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range all {
+			if w[fn] != nil {
+				continue
+			}
+			for _, c := range fn.Calls {
+				for _, t := range res[c].targets {
+					tw := w[t.fn]
+					if tw == nil || t.maybe || tw.urlIdx >= len(c.Args) {
+						continue
+					}
+					i := indexOf(fn.Params, strings.TrimSpace(c.Args[tw.urlIdx]))
+					if i < 0 {
+						continue
+					}
+					nw := &wrapper{urlIdx: i, methodIdx: -1, method: tw.method, fn: tw.fn}
+					if nw.method == "" && tw.methodIdx >= 0 && tw.methodIdx < len(c.Args) {
+						if m := methodFromArg(c.Args[tw.methodIdx]); m != "" {
+							nw.method = m
+						} else {
+							nw.methodIdx = indexOf(fn.Params, strings.TrimSpace(c.Args[tw.methodIdx]))
+						}
+					}
+					if nw.method == "" && nw.methodIdx < 0 {
+						nw.method = verbOf(fn.Name)
+					}
+					w[fn] = nw
+					changed = true
+					break
+				}
+				if w[fn] != nil {
+					break
+				}
+			}
+		}
+	}
+	return w
+}
+
+// wrapperLink turns a call to an HTTP wrapper into the HTTP request it makes.
+func wrapperLink(c *ir.Call, tw *wrapper) *link {
+	if tw.urlIdx >= len(c.Args) {
+		return nil
+	}
+	method := tw.method
+	if method == "" && tw.methodIdx >= 0 && tw.methodIdx < len(c.Args) {
+		method = methodFromArg(c.Args[tw.methodIdx])
+	}
+	if method == "" {
+		method = "ANY"
+	}
+	var strs []string
+	if tw.urlIdx < len(c.ArgStrs) {
+		strs = c.ArgStrs[tw.urlIdx]
+	}
+	return &link{kind: linkHTTP, method: method, url: strings.Join(strs, ""), hint: c.Args[tw.urlIdx] + " " + strings.Join(strs, " ")}
+}
+
+// httpEdge links a call to the route it reaches, or to an external host.
+// settingsFn is where timeouts and retries are read from (the wrapper, if any).
+func (b *builder) httpEdge(s *discover.Service, fn *ir.Func, c *ir.Call, l *link, routes []*route, settingsFn *ir.Func) {
+	from := b.fnID[fn]
+	matches, host := b.p.matchRoute(s, l, routes)
+	var aggs []*edgeAgg
+	if len(matches) > 0 {
+		for _, r := range matches {
+			aggs = append(aggs, b.edge(from, b.fnID[r.fn], "http", c, len(matches) > 1, r.method+" "+r.path))
+		}
+	} else {
+		to, name := "ext:http", "External HTTP"
+		if host != "" {
+			to, name = "ext:"+host, host
+			for k, v := range knownHosts {
+				if strings.HasSuffix(host, k) {
+					to, name = "ext:"+strings.TrimSuffix(k, ".com"), v
+				}
+			}
+		}
+		b.infra(to, name, "external", "http", 0)
+		aggs = append(aggs, b.edge(from, to, "http", c, false, ""))
+	}
+	probe := c
+	if settingsFn != fn {
+		probe = &ir.Call{}
+	}
+	for _, a := range aggs {
+		if t := max(timeoutMs(fn, c), timeoutMs(settingsFn, probe)); t > 0 {
+			a.e.TimeoutMs = max(a.e.TimeoutMs, t)
+		}
+		if r := max(retries(fn, c), retries(settingsFn, probe)); r > 0 {
+			a.e.Retries = max(a.e.Retries, r)
+		}
+		if fallback(fn, c) {
+			a.e.Fallback = true
+		}
+	}
+}
+
 func (b *builder) links(routes []*route) {
 	ownCosts := map[*ir.Func]costInfo{}
+	res := b.resolveAll()
+	wrappers := b.findWrappers(res)
+	b.stats.Wrappers = len(wrappers)
 	for _, s := range b.p.services {
 		for _, f := range s.Files {
 			for _, fn := range f.Funcs {
@@ -273,8 +494,19 @@ func (b *builder) links(routes []*route) {
 				external := map[*ir.Call]bool{}
 				var selfCalls []*ir.Call
 				for _, c := range fn.Calls {
-					targets, recvType := b.p.resolve(fn, c)
+					targets := res[c].targets
+					// A call to an HTTP wrapper with a concrete URL is an HTTP request.
+					for _, t := range targets {
+						tw := wrappers[t.fn]
+						if tw == nil || t.maybe || t.fn == fn || tw.urlIdx >= len(c.Args) || indexOf(fn.Params, strings.TrimSpace(c.Args[tw.urlIdx])) >= 0 {
+							continue
+						}
+						if l := wrapperLink(c, tw); l != nil {
+							b.httpEdge(s, fn, c, l, routes, tw.fn)
+						}
+					}
 					if len(targets) > 0 {
+
 						b.stats.CallsResolved++
 						for _, t := range targets {
 							if t.fn == fn {
@@ -298,7 +530,7 @@ func (b *builder) links(routes []*route) {
 						}
 						continue
 					}
-					l := b.p.classify(fn, c, recvType)
+					l := res[c].link
 					if l == nil {
 						if c.Name == "delay" || c.Name == "apply_async" {
 							if tf := b.p.svcFns[s][lastPart(c.Recv)]; len(tf) == 1 {
@@ -316,31 +548,17 @@ func (b *builder) links(routes []*route) {
 					var a *edgeAgg
 					switch l.kind {
 					case linkHTTP:
-						matches, host := b.p.matchRoute(s, l, routes)
-						if len(matches) > 0 {
-							for _, r := range matches {
-								a = b.edge(from, b.fnID[r.fn], "http", c, len(matches) > 1, r.method+" "+r.path)
-							}
-						} else {
-							to := "ext:http"
-							name := "External HTTP"
-							if host != "" {
-								to, name = "ext:"+host, host
-								for k, v := range knownHosts {
-									if strings.HasSuffix(host, k) {
-										to, name = "ext:"+strings.TrimSuffix(k, ".com"), v
-									}
-								}
-							}
-							b.infra(to, name, "external", "http", 0)
-							a = b.edge(from, to, "http", c, false, "")
+						if wrappers[fn] != nil && strings.TrimSpace(l.url) == "" {
+							continue // the URL comes from the caller; the link is drawn from there
 						}
+						b.httpEdge(s, fn, c, l, routes, fn)
+						continue
 					case linkDB:
 						a = b.edge(from, b.dbNode(s, c), "db", c, false, "")
 					case linkCache:
 						a = b.edge(from, b.cacheNode(s), "cache", c, false, "")
 					case linkQueue:
-						a = b.edge(from, b.queueNode(s, l.topic), "queue", c, false, "publish")
+						a = b.edge(from, b.channelNode(s, l.topic, l.flavor), "queue", c, false, "publish")
 					case linkSDK:
 						b.infra(l.url, l.hint, "external", "http", 0)
 						a = b.edge(from, l.url, "http", c, false, "")
@@ -555,7 +773,51 @@ func (b *builder) entrypoints(routes []*route) {
 			}
 		}
 	}
+	// Client apps: functions nothing calls that lead to another service's API
+	// (button handlers, page loads) are where that traffic comes from.
+	svcOfID := map[string]*discover.Service{}
+	for fn, id := range b.fnID {
+		svcOfID[id] = b.p.svcOf[fn.File]
+	}
+	adj := map[string][]string{}
+	crossAPI := map[string]bool{}
+	for _, e := range b.g.Edges {
+		adj[e.From] = append(adj[e.From], e.To)
+		if e.Kind == "http" && svcOfID[e.To] != nil && svcOfID[e.From] != nil && svcOfID[e.To] != svcOfID[e.From] {
+			crossAPI[e.From] = true
+		}
+	}
+	reaches := map[string]int{} // 1 visiting, 2 yes, 3 no
+	var reach func(string) bool
+	reach = func(id string) bool {
+		switch reaches[id] {
+		case 1, 3:
+			return false
+		case 2:
+			return true
+		}
+		reaches[id] = 1
+		ok := crossAPI[id]
+		for _, to := range adj[id] {
+			if reach(to) {
+				ok = true
+			}
+		}
+		reaches[id] = 3
+		if ok {
+			reaches[id] = 2
+		}
+		return ok
+	}
+	for fn, id := range b.fnID {
+		if called[id] || seen[id] || !reach(id) {
+			continue
+		}
+		b.g.Entrypoints = append(b.g.Entrypoints, graph.Entrypoint{Name: fn.Name + " (" + svcOfID[id].Name + ")", Target: id, Rps: b.opt.ClientRps})
+	}
+
 	// No HTTP routes at all: start from main() functions.
+
 	if len(b.g.Entrypoints) == 0 {
 		for fn, id := range b.fnID {
 			if fn.Name == "main" || fn.Name == "Main" {

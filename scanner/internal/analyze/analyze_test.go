@@ -14,7 +14,7 @@ func scan(t *testing.T, dir string) *graph.Graph {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, _ := Build(svcs, cfg, Options{Name: "test", EntryRps: 10, Concurrency: 32, N: 20})
+	g, _ := Build(svcs, cfg, Options{Name: "test", EntryRps: 10, ClientRps: 1, Concurrency: 32, N: 20})
 	return g
 }
 
@@ -209,5 +209,64 @@ func TestEveryEdgeConnectsLeaves(t *testing.T) {
 		if e.From == e.To {
 			t.Errorf("self edge on %s", e.From)
 		}
+	}
+}
+
+func TestClientServer(t *testing.T) {
+	g := scan(t, "../../testdata/client-server")
+
+	get := findEdge(g, "ItemPage.OnLoad", "main.get_item")
+	if get == nil || get.Kind != "http" {
+		t.Fatalf("a call through the ApiClient wrapper should reach GET /items/{item_id}: %+v", get)
+	}
+	if get.TimeoutMs != 10000 {
+		t.Errorf("the wrapper's HttpClient timeout should apply, got %d", get.TimeoutMs)
+	}
+	if e := findEdge(g, "ItemPage.Submit", "main.create_order"); e == nil {
+		t.Errorf("_api!.PostAsync should reach POST /orders")
+	}
+	if e := findEdge(g, "ItemPage.OnLoad", "main.create_order"); e != nil {
+		t.Errorf("GET must not match the POST route")
+	}
+	for _, e := range g.Edges {
+		if strings.HasSuffix(e.From, "ApiClient.SendAsync") && strings.HasPrefix(e.To, "ext:") {
+			t.Errorf("the wrapper itself should not link to an external host: %s", e.To)
+		}
+	}
+
+	entries := map[string]bool{}
+	for _, ep := range g.Entrypoints {
+		entries[ep.Target] = true
+	}
+	if !entries[nodeBySuffix(t, g, "ItemPage.OnLoad").ID] || !entries[nodeBySuffix(t, g, "ItemPage.Submit").ID] {
+		t.Errorf("the client's actions should be entrypoints: %v", g.Entrypoints)
+	}
+	if entries[nodeBySuffix(t, g, "main.get_item").ID] {
+		t.Errorf("a route the client calls is not an entrypoint")
+	}
+
+	// Overloads: Create(id) calls Create(id, label); that's not recursion.
+	if e := findEdge(g, "Helpers.Create", "Helpers.Create~2"); e == nil {
+		t.Errorf("the one-argument overload should call the two-argument one")
+	}
+	for _, n := range g.Nodes {
+		if strings.Contains(n.ID, "Helpers.Create") && n.Cost.Complexity == "?" {
+			t.Errorf("%s: overload call mistaken for recursion", n.ID)
+		}
+	}
+
+	if e := findEdge(g, "Helpers.Notify", "queue:signalr:StatusUpdated"); e == nil {
+		t.Errorf("SignalR Clients.All.SendAsync should publish to a SignalR channel")
+	}
+	if e := findEdge(g, "Helpers.Mail", "ext:smtp"); e == nil {
+		t.Errorf("MailKit SmtpClient.SendAsync should link to the SMTP server")
+	}
+	for _, n := range g.Nodes {
+		if strings.Contains(n.Name, "status changed") {
+			t.Errorf("an Rx Subscribe callback is not a queue: %s", n.Name)
+		}
+	}
+	if c := nodeBySuffix(t, g, "Helpers.Retry").Cost.Complexity; c != "O(1)" {
+		t.Errorf("round < 50 && more() is capped at 50: got %s", c)
 	}
 }

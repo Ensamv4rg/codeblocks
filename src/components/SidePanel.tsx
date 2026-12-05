@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useApp } from '../state/store';
 import { CLIENT_ID } from '../model/graph';
 import { serviceTime } from '../sim/engine';
@@ -92,11 +93,19 @@ function SimulationSection() {
 function EntrypointsSection() {
   const entries = useApp((s) => s.snapshot?.entries ?? NO_ENTRIES);
   const history = useApp((s) => s.history);
+  const [showAll, setShowAll] = useState(false);
   if (!entries.length) return null;
+  // Worst first: lowest success, then slowest. Large systems show the top few.
+  const order = entries
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => a.e.success - b.e.success || b.e.latencyMs - a.e.latencyMs);
+  const shown = showAll ? order : order.slice(0, ENTRY_LIMIT);
   return (
     <section>
-      <h3>Entrypoints</h3>
-      {entries.map((e, i) => {
+      <h3>
+        Entrypoints {entries.length > ENTRY_LIMIT && <span className="muted small">worst first</span>}
+      </h3>
+      {shown.map(({ e, i }) => {
         const lat = history.map((h) => h.entries[i]?.latencyMs ?? 0);
         const ok = history.map((h) => h.entries[i]?.success ?? 1);
         const color = e.success < 0.9 ? STATUS_COLOR.bad : e.success < 0.995 ? STATUS_COLOR.warn : STATUS_COLOR.ok;
@@ -121,9 +130,16 @@ function EntrypointsSection() {
           </div>
         );
       })}
+      {entries.length > ENTRY_LIMIT && (
+        <button className="btn small-btn" onClick={() => setShowAll(!showAll)}>
+          {showAll ? 'Show fewer' : `Show all ${entries.length}`}
+        </button>
+      )}
     </section>
   );
 }
+
+const ENTRY_LIMIT = 6;
 
 function ScenariosSection() {
   const scenarios = useApp((s) => s.graph.scenarios ?? NO_SCENARIOS);

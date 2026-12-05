@@ -152,6 +152,7 @@ const (
 )
 
 type link struct {
+	flavor string // fixed broker name for real-time channels (SignalR, Socket.IO)
 	kind   linkKind
 	method string // HTTP method
 	url    string // URL or path text
@@ -257,6 +258,17 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 	if c.Recv != "" && cacheRecvRe.MatchString(recv) && cacheOps[lname] {
 		return &link{kind: linkCache}
 	}
+	// Real-time pushes: SignalR Clients.All/Group(...).SendAsync("Event"), Socket.IO io.emit("event").
+	if (lname == "sendasync" || lname == "sendcoreasync") && strings.Contains(recv, "clients") {
+		return &link{kind: linkQueue, flavor: "SignalR", topic: firstLiteral(c)}
+	}
+	if lname == "emit" && socketRecvRe.MatchString(recv) && firstLiteral(c) != "" {
+		return &link{kind: linkQueue, flavor: "Socket.IO", topic: firstLiteral(c)}
+	}
+	// Mail servers: SmtpClient/MailKit, smtplib, nodemailer, JavaMail.
+	if mailSend[lname] && (strings.Contains(recv, "smtp") || mailImportRe.MatchString(importsText(f.File))) && mailRecvRe.MatchString(recv) {
+		return &link{kind: linkSDK, url: "ext:smtp", hint: "SMTP mail server"}
+	}
 	// HTTP
 	switch {
 	case c.Recv == "" && httpFuncs[lname] && urlish(c):
@@ -278,7 +290,7 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 			m = mm[1]
 		}
 		return httpLink(m)
-	case csharpHTTP[name]:
+	case csharpHTTP[name] && (strings.Contains(recv, "http") || clientRecvRe.MatchString(c.Recv)):
 		m := "ANY"
 		if mm := httpVerbOfRe.FindStringSubmatch(name); mm != nil {
 			m = strings.ToUpper(mm[1])
@@ -330,6 +342,31 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 	return nil
 }
 
+var (
+	mailSend     = set("send", "sendasync", "sendmail", "send_message", "sendmessage", "sendMail")
+	mailImportRe = regexp.MustCompile(`(?i)mailkit|smtplib|nodemailer|System\.Net\.Mail|javax\.mail|jakarta\.mail|smtp`)
+	mailRecvRe   = regexp.MustCompile(`(?i)\bclient\b|_client\b|smtp|transport|mailer|\bserver\b|\bs\b`)
+	socketRecvRe = regexp.MustCompile(`(?i)\bio\b|socket|nsp|namespace|\bto\(|room`)
+	clientRecvRe = regexp.MustCompile(`(?i)(^|[._])_?(client|api|rest|httpclient)\w*$`)
+	literalArgRe = regexp.MustCompile("^[$@fbru]*[\"'`]")
+)
+
+func importsText(f *ir.File) string {
+	var b strings.Builder
+	for _, im := range f.Imports {
+		b.WriteString(im.Source + " ")
+	}
+	return b.String()
+}
+
+// firstLiteral returns the first argument when it is a string literal.
+func firstLiteral(c *ir.Call) string {
+	if len(c.Args) > 0 && literalArgRe.MatchString(c.Args[0]) && len(c.Strings) > 0 {
+		return c.Strings[0]
+	}
+	return ""
+}
+
 var topicKwRe = regexp.MustCompile(`(?i)topic['"]?\s*[:=]\s*['"]([^'"]+)['"]`)
 
 func topicArg(c *ir.Call) string {
@@ -372,6 +409,7 @@ func (p *project) matchRoute(from *discover.Service, l *link, routes []*route) (
 	}
 	u = regexp.MustCompile(`^(\$\{[^}]*\}|\{[^}]*\})+`).ReplaceAllString(u, "")
 	segs := segments(u)
+	noPath := len(segs) == 0 && !strings.Contains(u, "/") // nothing to match a route against
 
 	hint := strings.ToLower(l.hint + " " + host)
 	var hinted []*discover.Service
@@ -391,6 +429,9 @@ func (p *project) matchRoute(from *discover.Service, l *link, routes []*route) (
 
 	best := 0
 	for _, r := range routes {
+		if noPath {
+			break
+		}
 		if r.svc == from && !isHinted(r.svc) {
 			continue
 		}
