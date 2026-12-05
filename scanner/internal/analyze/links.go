@@ -217,6 +217,8 @@ var sdks = []struct{ key, id, name string }{
 	{"braintree", "ext:braintree", "Braintree API"}, {"octokit", "ext:github", "GitHub API"},
 	{"slack", "ext:slack", "Slack API"}, {"firebase", "ext:firebase", "Firebase"},
 	{"s3", "ext:s3", "AWS S3"}, {"boto3", "ext:aws", "AWS"}, {"algolia", "ext:algolia", "Algolia"},
+	{"cloudinary", "ext:cloudinary", "Cloudinary"}, {"supabase", "ext:supabase", "Supabase"},
+	{"auth0", "ext:auth0", "Auth0"}, {"mailchimp", "ext:mailchimp", "Mailchimp"}, {"mapbox", "ext:mapbox", "Mapbox"},
 }
 
 var knownHosts = map[string]string{
@@ -224,7 +226,7 @@ var knownHosts = map[string]string{
 	"openai.com": "OpenAI API", "anthropic.com": "Anthropic API", "github.com": "GitHub API",
 	"googleapis.com": "Google APIs", "amazonaws.com": "AWS", "paypal.com": "PayPal API",
 	"slack.com": "Slack API", "mailgun.net": "Mailgun API", "infisical.com": "Infisical",
-	"openweathermap.org": "OpenWeather API",
+	"openweathermap.org": "OpenWeather API", "cloudinary.com": "Cloudinary",
 }
 
 func set(xs ...string) map[string]bool {

@@ -23,6 +23,7 @@ type urlTarget struct {
 	// config.BASE_URL), even when its value can't be known. Calls sharing it reach the
 	// same service.
 	symbol string
+	base   bool // the symbol is where the client's base address comes from
 }
 
 func (t urlTarget) found() bool { return t.host != "" || t.key != "" }
@@ -108,6 +109,10 @@ func (p *project) urlTarget(fn *ir.Func, l *link, c *ir.Call) urlTarget {
 	if recv != "" {
 		b := p.clientBase(recvFn, recv, 0)
 		if b.found() {
+			return b
+		}
+		// The client's base address names the service better than the variable holding the path.
+		if b.base && b.symbol != "" {
 			return b
 		}
 		if t.relative || best == "" {
@@ -516,6 +521,9 @@ func (p *project) classMember(fn *ir.Func, typ, member string, depth int) urlTar
 		}
 		if v, ok := c.Consts[member]; ok {
 			known = true
+			if emptyValueRe.MatchString(strings.TrimSpace(v)) {
+				continue // string BaseUrl { get; set; } = string.Empty: no value yet
+			}
 			ctx := c.ConstFn[member]
 			if ctx == nil {
 				ctx = p.anyMethod(svc, typ, fn)
@@ -545,7 +553,73 @@ func (p *project) classMember(fn *ir.Func, typ, member string, depth int) urlTar
 	if !known {
 		return urlTarget{}
 	}
+	if !deeper.found() && deeper.symbol == "" {
+		// An options class bound to a config section: Configure<MonnifySettings>(GetSection("Monnify"))
+		if section := p.sectionOf(svc, typ); section != "" {
+			key := section + ":" + member
+			if v := p.sectionValue(svc, section, member); v != "" {
+				if h := absURLRe.FindStringSubmatch(v); h != nil {
+					return urlTarget{host: strings.ToLower(h[1]), symbol: sym}
+				}
+			}
+			return urlTarget{key: key, symbol: sym}
+		}
+	}
 	return named(sym, deeper)
+}
+
+var emptyValueRe = regexp.MustCompile(`^(?:string\.Empty|String\.Empty|""|''|null|nil|None|undefined|default(?:!|\(\w*\))?|null!|new\(\)|str\(\))$`)
+
+var (
+	sectionBindRe = regexp.MustCompile(`(?:Configure|AddOptions|Bind)<\s*(\w+)\s*>\s*\(?[^;]{0,200}?(?:GetSection|BindConfiguration)\(\s*(?:"([^"]+)"|nameof\(\s*(\w+)\s*\))`)
+	springPropsRe = regexp.MustCompile(`@ConfigurationProperties\(\s*(?:prefix\s*=\s*)?"([^"]+)"\s*\)[\s\S]{0,300}?class\s+(\w+)`)
+)
+
+// sectionOf is the config section an options class is bound to, if any.
+func (p *project) sectionOf(svc *discover.Service, typ string) string {
+	if p.sections == nil {
+		p.sections = map[*discover.Service]map[string]string{}
+	}
+	m, ok := p.sections[svc]
+	if !ok {
+		m = map[string]string{}
+		for _, f := range svc.Files {
+			if !strings.Contains(f.Text, "GetSection") && !strings.Contains(f.Text, "BindConfiguration") && !strings.Contains(f.Text, "@ConfigurationProperties") {
+				continue
+			}
+			for _, b := range sectionBindRe.FindAllStringSubmatch(f.Text, -1) {
+				if b[2] != "" {
+					m[b[1]] = b[2]
+				} else {
+					m[b[1]] = b[3]
+				}
+			}
+			for _, b := range springPropsRe.FindAllStringSubmatch(f.Text, -1) {
+				m[b[2]] = b[1]
+			}
+		}
+		p.sections[svc] = m
+	}
+	return m[typ]
+}
+
+// sectionValue reads Section:Member from JSON ("Section": { "Member": "x" }),
+// .env style (Section__Member=x) or properties (section.member=x) config.
+func (p *project) sectionValue(svc *discover.Service, section, member string) string {
+	qs, qm := regexp.QuoteMeta(section), regexp.QuoteMeta(member)
+	res := []*regexp.Regexp{
+		regexp.MustCompile(`"` + qs + `"\s*:\s*\{[^{}]*?"` + qm + `"\s*:\s*"([^"]*)"`),
+		regexp.MustCompile(`(?mi)^\s*` + qs + `__` + qm + `\s*=\s*["']?([^"'\s]+)`),
+		regexp.MustCompile(`(?mi)^\s*` + qs + `\.` + qm + `\s*[=:]\s*["']?([^"'\s]+)`),
+	}
+	for _, t := range []string{svc.ConfigText, p.rootCfg} {
+		for _, re := range res {
+			if m := re.FindStringSubmatch(t); m != nil && strings.TrimSpace(m[1]) != "" {
+				return m[1]
+			}
+		}
+	}
+	return ""
 }
 
 func (p *project) anyMethod(svc *discover.Service, typ string, fallback *ir.Func) *ir.Func {
@@ -658,6 +732,7 @@ func (p *project) clientBase(fn *ir.Func, recv string, depth int) urlTarget {
 	keep := func(r urlTarget) {
 		if best.symbol == "" && r.symbol != "" {
 			best = r
+			best.base = true
 		}
 	}
 	// _http.BaseAddress = new Uri(x) / client.defaults.baseURL = x
@@ -781,14 +856,35 @@ func (p *project) externalNode(fn *ir.Func, t urlTarget) (id, name string) {
 		return "ext:cfg:" + strings.ToLower(t.key), humanizeKey(t.key) + " (" + t.key + ")"
 	case t.symbol != "":
 		svc := p.svcOf[fn.File]
+		// A URL built from an SDK object (_cloudinary.Api.UrlImgUp) belongs to that SDK.
+		if root := strings.Split(t.symbol, ".")[0]; root != "" {
+			typ := ""
+			if cls := p.classOf[fn]; cls != nil {
+				typ = cls.Fields[root]
+			}
+			for _, s := range sdks {
+				if sdkMatch(s.key, strings.Trim(root, "_"), "", typ) {
+					return s.id, s.name
+				}
+			}
+		}
 		member := t.symbol
 		if i := strings.LastIndex(member, "."); i >= 0 && i < len(member)-1 {
 			member = member[i+1:]
 		}
 		member = strings.Trim(strings.TrimSuffix(member, "()"), "_")
 		label := humanizeKey(member)
-		if strings.HasPrefix(t.symbol, "HttpClient(") || !strings.Contains(t.symbol, ".") || strings.EqualFold(member, "http") || strings.EqualFold(member, "client") || strings.EqualFold(member, "session") {
-			label = humanizeKey(strings.TrimSuffix(strings.Split(t.symbol, ".")[0], "Client"))
+		owner := strings.Trim(strings.Split(t.symbol, ".")[0], "_")
+		switch {
+		case strings.HasPrefix(t.symbol, "HttpClient("):
+			label = humanizeKey(strings.TrimSuffix(strings.TrimPrefix(t.symbol, "HttpClient("), ")"))
+		case !strings.Contains(t.symbol, "."), genericMemberRe.MatchString(member):
+			// PaystackService._httpClient, MonnifySettings.BaseUrl, MonnifyRequest.url: the owner names it
+			if o := ownerSuffixRe.ReplaceAllString(owner, ""); o != "" {
+				label = humanizeKey(o)
+			} else {
+				label = humanizeKey(owner)
+			}
 		}
 		return "ext:sym:" + svc.Name + "/" + strings.ToLower(t.symbol), label + " (" + t.symbol + ")"
 	}
@@ -799,6 +895,11 @@ func (p *project) externalNode(fn *ir.Func, t urlTarget) (id, name string) {
 	svc := p.svcOf[fn.File]
 	return "ext:http:" + svc.Name + "/" + owner, "External HTTP · " + owner
 }
+
+var (
+	genericMemberRe = regexp.MustCompile(`(?i)^(?:base)?(?:url|uri|address|endpoint|host|api|apiurl|apibase|apiuri|baseaddress|httpclient|http|client|session|server|domain)$`)
+	ownerSuffixRe   = regexp.MustCompile(`(?:Settings|Options|Config|Configuration|Service|Client|Api|Request|Gateway|Provider|Http)+$`)
+)
 
 // hostName: app.infisical.com -> "Infisical (app.infisical.com)"; localhost stays as is.
 func hostName(host string) string {
@@ -832,8 +933,12 @@ func humanizeKey(key string) string {
 	cur := []rune{}
 	flush := func() {
 		if len(cur) > 0 {
-			w := strings.ToLower(string(cur))
-			words = append(words, strings.ToUpper(w[:1])+w[1:])
+			w := string(cur)
+			if len(cur) < 2 || len(cur) > 5 || strings.ToUpper(w) != w { // keep acronyms: MTN, AWS
+				w = strings.ToLower(w)
+				w = strings.ToUpper(w[:1]) + w[1:]
+			}
+			words = append(words, w)
 			cur = cur[:0]
 		}
 	}

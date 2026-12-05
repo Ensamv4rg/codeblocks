@@ -5,6 +5,7 @@ package analyze
 
 import (
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,7 @@ type project struct {
 	// and where each type is constructed (for following values back).
 	callers    map[*ir.Func][]callSite
 	constructs map[*discover.Service]map[string][]construct
+	sections   map[*discover.Service]map[string]string // options class -> config section
 }
 
 type callSite struct {
@@ -134,6 +136,11 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 		return nil, ""
 	}
 
+	// A call on what another call returns: ResolveProvider(p).GetBillers(), Factory.Create(x).Run()
+	if inner, ok := innerCall(c.Recv); ok && depthOK(f) {
+		return p.resolveOnResult(f, inner, c)
+	}
+
 	parts := strings.Split(c.Recv, ".")
 	root := parts[0]
 	typeOf := func(name string) string {
@@ -201,6 +208,143 @@ func (p *project) resolve(f *ir.Func, c *ir.Call) (out []target, recvType string
 		return maybe(fns, "receiver type unknown; matched by method name"), ""
 	}
 	return nil, ""
+}
+
+// innerCall splits a receiver that is itself a call, "a.B(x, y)", into that call.
+// Only a call at the end of the receiver counts: the parentheses must close it.
+func innerCall(recv string) (*ir.Call, bool) {
+	recv = strings.TrimSpace(recv)
+	if !strings.HasSuffix(recv, ")") {
+		return nil, false
+	}
+	depth := 0
+	open := -1
+	for i := len(recv) - 1; i >= 0; i-- {
+		switch recv[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				open = i
+			}
+		}
+		if open >= 0 {
+			break
+		}
+	}
+	if open <= 0 {
+		return nil, false
+	}
+	head := strings.TrimSpace(recv[:open])
+	if i := strings.Index(head, "<"); i > 0 && strings.HasSuffix(head, ">") {
+		head = head[:i] // GetService<T>
+	}
+	name, prefix := head, ""
+	if i := strings.LastIndex(head, "."); i >= 0 {
+		prefix, name = head[:i], head[i+1:]
+	}
+	if name == "" || !identRe.MatchString(name) || strings.ContainsAny(prefix, "()") {
+		return nil, false
+	}
+	return &ir.Call{Name: name, Recv: prefix, Args: splitTopArgs(recv[open+1 : len(recv)-1])}, true
+}
+
+var identRe = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+
+func splitTopArgs(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var out []string
+	depth, start := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(', '[', '{', '<':
+			depth++
+		case ')', ']', '}', '>':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	return append(out, strings.TrimSpace(s[start:]))
+}
+
+// depthOK is a guard against pathological receiver chains.
+func depthOK(f *ir.Func) bool { return f != nil }
+
+// resolveOnResult resolves c on the value inner returns.
+func (p *project) resolveOnResult(f *ir.Func, inner, c *ir.Call) ([]target, string) {
+	svc := p.svcOf[f.File]
+	producers, _ := p.resolve(f, inner)
+	var out []target
+	seen := map[*ir.Func]bool{}
+	recvType := ""
+	uncertain := false
+	for _, pr := range producers {
+		types := p.returnTypes(pr.fn)
+		if len(types) > 1 {
+			uncertain = true
+		}
+		for _, typ := range types {
+			if recvType == "" {
+				recvType = typ
+			}
+			for _, t := range p.dispatch(svc, typ, c.Name, len(c.Args)) {
+				if seen[t.fn] {
+					continue
+				}
+				seen[t.fn] = true
+				if pr.maybe || uncertain {
+					t.maybe = true
+					if t.note == "" {
+						t.note = "on what " + inner.Name + "() returns"
+					}
+				}
+				out = append(out, t)
+			}
+		}
+	}
+	return out, recvType
+}
+
+var (
+	// GetRequiredService<T>(), GetService<T>(), Resolve<T>(), getBean(T.class), inject(T)
+	locatorRe = regexp.MustCompile(`\b(?:GetRequiredService|GetService|Resolve|getBean|get|inject)\s*(?:<\s*([A-Z]\w*)\s*>\s*\(|\(\s*([A-Z]\w*)(?:\.class|::class)?\s*[,)])`)
+	newTypeRe = regexp.MustCompile(`\bnew\s+([A-Z]\w*)`)
+)
+
+// returnTypes lists the project types a function returns: what it constructs or
+// asks a service locator for (each branch of a switch counts), else its declared type.
+func (p *project) returnTypes(fn *ir.Func) []string {
+	svc := p.svcOf[fn.File]
+	known := func(t string) bool { return len(p.classes[svc][t]) > 0 || len(p.impls[svc][t]) > 0 }
+	var out []string
+	add := func(t string) {
+		if t != "" && known(t) && indexOf(out, t) < 0 {
+			out = append(out, t)
+		}
+	}
+	for _, r := range fn.Returns {
+		for _, m := range locatorRe.FindAllStringSubmatch(r, -1) {
+			add(m[1])
+			add(m[2])
+		}
+		for _, m := range newTypeRe.FindAllStringSubmatch(r, -1) {
+			add(m[1])
+		}
+		if len(out) == 0 {
+			add(p.typeOfValue(fn, r))
+		}
+	}
+	if len(out) == 0 {
+		add(fn.RetType)
+	}
+	return out
 }
 
 // pick chooses among overloads the one whose parameter count fits the call

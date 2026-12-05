@@ -290,6 +290,21 @@ func (w *walker) typeNames(n *ts.Node) []string {
 	return out
 }
 
+// retType is a function's declared return type (C#/Java "returns"/"type",
+// TypeScript/Python "return_type"), without void.
+func (w *walker) retType(n *ts.Node) string {
+	for _, field := range []string{"returns", "return_type", "type"} {
+		if t := n.ChildByFieldName(field); t != nil {
+			typ := normType(w.text(t))
+			if typ == "" || typ == "void" || typ == "None" || typ == "Task" || typ == "Promise" {
+				return ""
+			}
+			return typ
+		}
+	}
+	return ""
+}
+
 func (w *walker) funcBody(n *ts.Node) *ts.Node {
 	if b := n.ChildByFieldName("body"); b != nil {
 		return b
@@ -330,6 +345,11 @@ func (w *walker) visitFunc(n *ts.Node, c ctx) {
 	}
 	fn := &ir.Func{Name: name, Class: className, Line: line(n), Decorators: decorators, Vars: map[string]string{}, Consts: map[string]string{}, File: w.f}
 	w.params(n, fn, c.class)
+	fn.RetType = w.retType(n)
+	if body.Kind() == "arrow_expression_clause" || (body.Kind() != "statement_block" && body.Kind() != "block" && n.Kind() == "arrow_function") {
+		// int Total() => a + b; / const f = () => expr: the expression is what it returns
+		fn.Returns = append(fn.Returns, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(w.text(body)), "=>")))
+	}
 	w.f.Funcs = append(w.f.Funcs, fn)
 	w.visit(body, ctx{class: c.class, fn: fn, mult: ir.O1})
 }
