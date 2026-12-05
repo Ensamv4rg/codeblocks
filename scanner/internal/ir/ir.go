@@ -86,6 +86,7 @@ type Func struct {
 	Consts     map[string]string // local variables -> the expression assigned
 	Accesses   []Access          // member reads/writes on variables and fields
 	Returns    []string          // expressions returned
+	RetType    string            // declared return type, if any (Task<T> unwrapped)
 	News       []New             // objects constructed
 	Flows      []Flow            // assignments, in order, for dataflow between calls
 	Creates    []string          // types constructed (new Order(...), Order(...))

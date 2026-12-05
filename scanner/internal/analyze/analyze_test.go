@@ -489,3 +489,33 @@ func TestServicesBySymbol(t *testing.T) {
 		t.Errorf("the service should be named after its variable, got %s", charge[0])
 	}
 }
+
+func TestFactoryAndOptions(t *testing.T) {
+	g := scan(t, "../../testdata/factory")
+	// Resolve(provider).Charge(): the factory returns GetRequiredService<PayService>().
+	if e := findEdge(g, "PaymentsFactory.Charge", "PayService.Charge"); e == nil {
+		t.Errorf("a call on what Resolve() returns should reach PayService.Charge")
+	} else if e.Confidence == "maybe" {
+		t.Errorf("the factory names PayService exactly: the link should be certain")
+	}
+	// The client's BaseAddress comes from PaySettings, bound to the "Pay" section.
+	var to []string
+	for _, e := range g.Edges {
+		if e.Kind == "http" && strings.Contains(e.From, "PayService") {
+			to = append(to, e.To)
+		}
+	}
+	if len(to) == 0 || to[0] != "ext:cfg:pay:baseurl" {
+		t.Errorf("PayService's calls should go to the Pay:BaseUrl service, got %v", to)
+	}
+	names := map[string]string{}
+	for _, n := range g.Nodes {
+		names[n.ID] = n.Name
+	}
+	if n := names["ext:cfg:pay:baseurl"]; n != "Pay (Pay:BaseUrl)" {
+		t.Errorf("node name %q", n)
+	}
+	if e := findEdge(g, "CheckoutController.Pay", "ext:cloudinary"); e == nil {
+		t.Errorf("_cloudinary.UploadAsync should link to Cloudinary")
+	}
+}
