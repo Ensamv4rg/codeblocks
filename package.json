@@ -13,6 +13,7 @@
   "dependencies": {
     "@xyflow/react": "^13.0.3",
     "elkjs": "^0.12.2",
+    "marked": "^16.4.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

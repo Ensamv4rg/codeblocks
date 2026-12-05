@@ -405,3 +405,35 @@ button.field-chip { cursor: pointer; padding: 2px 7px; }
 .gh-date { margin-left: auto; white-space: nowrap; }
 .gh-empty { padding: 10px; }
 .or-line { text-align: center; text-transform: uppercase; letter-spacing: 0.08em; font-size: 10.5px; }
+
+/* ---- user guide ---- */
+.guide-backdrop {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px;
+  background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(3px);
+}
+.guide {
+  position: relative; display: grid; grid-template-columns: 220px minmax(0, 1fr); width: min(1040px, 100%); height: min(88vh, 100%);
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgb(0 0 0 / 0.4);
+}
+.guide-toc { display: flex; flex-direction: column; gap: 2px; padding: 22px 12px; border-right: 1px solid var(--line); overflow: auto; background: var(--bg); }
+.guide-toc-title { font-weight: 600; font-size: 13px; padding: 0 10px 10px; color: var(--text); }
+.guide-toc a { color: var(--muted); text-decoration: none; font-size: 12.5px; padding: 5px 10px; border-radius: 6px; line-height: 1.35; }
+.guide-toc a:hover { background: var(--bg-3); color: var(--text); }
+.guide-body { overflow: auto; padding: 26px 40px 60px; font-size: 14px; line-height: 1.65; color: var(--text); }
+.guide-body h1 { font-size: 24px; margin: 0 0 12px; }
+.guide-body h2 { font-size: 18px; margin: 34px 0 10px; padding-top: 6px; border-top: 1px solid var(--line); scroll-margin-top: 12px; }
+.guide-body h3 { font-size: 15px; margin: 22px 0 8px; }
+.guide-body p, .guide-body ul, .guide-body ol { margin: 0 0 12px; }
+.guide-body ul, .guide-body ol { padding-left: 22px; }
+.guide-body li { margin: 3px 0; }
+.guide-body code { font-family: var(--mono, ui-monospace, monospace); font-size: 0.88em; background: var(--bg-3); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.guide-body a { color: var(--accent); }
+.guide-body table { border-collapse: collapse; margin: 6px 0 16px; font-size: 13px; }
+.guide-body th, .guide-body td { border: 1px solid var(--line); padding: 5px 12px; text-align: left; }
+.guide-body th { background: var(--bg-3); }
+.guide-close { position: absolute; top: 12px; right: 12px; }
+@media (max-width: 760px) {
+  .guide { grid-template-columns: 1fr; }
+  .guide-toc { display: none; }
+  .guide-body { padding: 22px 20px 48px; }
+}

@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../state/store';
 import { validateGraph } from '../model/graph';
 import sample from '../samples/shop.graph.json';
+import { GuidePage } from './GuidePage';
 import { ImportDialog } from './ImportDialog';
 import { AppearanceMenu } from './AppearanceMenu';
 import { Icon, Logo } from './Icons';
@@ -33,6 +34,18 @@ export function TopBar({ mode }: { mode: Mode }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(!!linkedRepo || backFromSignIn);
+  // The guide opens from its button or a #guide link, and keeps the hash in step so it can be shared.
+  const [guideOpen, setGuideOpen] = useState(() => window.location.hash === '#guide');
+  const setGuide = (open: boolean) => {
+    setGuideOpen(open);
+    const url = window.location.pathname + window.location.search + (open ? '#guide' : '');
+    window.history.replaceState(window.history.state, '', url);
+  };
+  useEffect(() => {
+    const onHash = () => setGuideOpen(window.location.hash === '#guide');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   // Which level button matches the current expansion, if any.
   const levels = Math.min(LEVELS.length, tree.maxDepth + 1);
@@ -111,7 +124,11 @@ export function TopBar({ mode }: { mode: Mode }) {
       <button className="btn icon-btn" onClick={download} title="Download the example graph.json to see the format">
         <Icon name="download" />
       </button>
+      <button className="btn" onClick={() => setGuide(true)} title="How to use codeblocks">
+        <Icon name="book" /> Guide
+      </button>
       <AppearanceMenu mode={mode} />
+      {guideOpen && <GuidePage onClose={() => setGuide(false)} />}
       {importOpen && <ImportDialog initialRepo={linkedRepo} initialRef={linkedRef} onClose={() => setImportOpen(false)} />}
       <input
         ref={fileRef}
