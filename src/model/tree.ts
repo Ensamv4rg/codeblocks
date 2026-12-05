@@ -5,6 +5,9 @@
 import { CLIENT_ID, clientNode, entryEdges, normalizeEdges, type NEdge } from './graph';
 import type { CodeGraph, GraphNode, Snapshot } from './types';
 
+/** What a focus shows: the matches, with their direct neighbours, or their whole data path. */
+export type FocusScope = 'match' | 'neighbors' | 'path';
+
 export class Tree {
   readonly byId = new Map<string, GraphNode>();
   readonly children = new Map<string, string[]>();
@@ -88,7 +91,7 @@ export class Tree {
    * a match is included, and with `neighbors` also what it talks to directly.
    * Returns null when there is no filter.
    */
-  focusLeaves(terms: string[], neighbors: boolean): Set<string> | null {
+  focusLeaves(terms: string[], scope: FocusScope): Set<string> | null {
     const t = terms.map((x) => x.trim()).filter(Boolean);
     if (!t.length) return null;
     const matched = new Set<string>();
@@ -98,7 +101,34 @@ export class Tree {
         for (const leaf of this.leavesUnder.get(id) ?? [id]) matched.add(leaf);
       }
     }
-    if (neighbors) {
+    if (scope === 'path') {
+      // The data path: everything that leads to it, and everything it leads to.
+      if (!this.adj) {
+        const out = new Map<string, string[]>();
+        const inc = new Map<string, string[]>();
+        for (const e of this.edges) {
+          if (!out.has(e.from)) out.set(e.from, []);
+          out.get(e.from)!.push(e.to);
+          if (!inc.has(e.to)) inc.set(e.to, []);
+          inc.get(e.to)!.push(e.from);
+        }
+        this.adj = { out, inc };
+      }
+      const seeds = [...matched];
+      for (const dir of [this.adj.inc, this.adj.out]) {
+        const stack = [...seeds];
+        const seen = new Set(seeds);
+        while (stack.length) {
+          const id = stack.pop()!;
+          for (const next of dir.get(id) ?? []) {
+            if (seen.has(next) || !this.byId.has(next)) continue;
+            seen.add(next);
+            matched.add(next);
+            stack.push(next);
+          }
+        }
+      }
+    } else if (scope === 'neighbors') {
       for (const e of this.edges) {
         if (matched.has(e.from) && !matched.has(e.to)) matched.add(e.to);
       }
@@ -108,6 +138,8 @@ export class Tree {
     }
     return matched;
   }
+
+  private adj?: { out: Map<string, string[]>; inc: Map<string, string[]> };
 
   /** Whether a node has anything inside it that passes the focus filter. */
   shown(id: string, allowed: Set<string> | null): boolean {

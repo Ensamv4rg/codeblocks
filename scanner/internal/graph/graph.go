@@ -92,7 +92,10 @@ type Edge struct {
 	// interface with several implementations). AltDefault marks the one assumed.
 	Alt        string `json:"alt,omitempty"`
 	AltDefault bool   `json:"altDefault,omitempty"`
-	Note       string `json:"note,omitempty"`
+	// The environment this alternative is registered for: "Development",
+	// "!Development" (all others), or empty (always / not known).
+	AltWhen string `json:"altWhen,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 type NodeOverride struct {

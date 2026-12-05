@@ -100,6 +100,7 @@ type target struct {
 	// interface, a guess by name). preferred marks the one assumed by default.
 	alt       string
 	preferred bool
+	when      string // the environment this implementation is registered for
 }
 
 // Method names too common to guess a target from the name alone.
@@ -378,6 +379,9 @@ func (p *project) alternatives(svc *discover.Service, iface, name string, fns []
 	for i := range out {
 		out[i].alt = group
 		out[i].preferred = i == best
+		if iface != "" {
+			out[i].when = p.when(svc, iface, fns[i].Class)
+		}
 	}
 	return out
 }

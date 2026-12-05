@@ -24,6 +24,7 @@ export function SidePanel() {
       <EntrypointsSection />
       <EventsSection />
       <ScenariosSection />
+      <ImplementationsSection />
       <ImpactSection />
       {selection?.type === 'node' && <NodeSection id={selection.id} />}
       {selection?.type === 'edge' && <EdgeSection id={selection.id} />}
@@ -705,6 +706,147 @@ function EdgeSection({ id }: { id: string }) {
   );
 }
 
+/** "Development", "!Development" -> "not Development", unset -> "" */
+export function whenLabel(when?: string): string {
+  if (!when) return '';
+  return when.startsWith('!') ? `not ${when.slice(1)}` : when;
+}
+
+interface ImplRow {
+  cls: string; // the implementing class (or function's owner)
+  when?: string;
+  isDefault: boolean;
+  edges: string[];
+}
+
+interface ImplGroup {
+  iface: string; // interface, or "" for calls matched by name
+  method: string;
+  impls: Map<string, ImplRow>;
+  callers: Set<string>;
+}
+
+/**
+ * Every call through an interface with several implementations, grouped by
+ * interface: switch an implementation on or off for all calls through it.
+ */
+function ImplementationsSection() {
+  const edges = useApp((s) => s.tree.edges);
+  const byId = useApp((s) => s.tree.byId);
+  const overrides = useApp((s) => s.edgeOverrides);
+  const setMany = useApp((s) => s.setEdgeOverrides);
+  const setFocus = useApp((s) => s.setFocus);
+  const [query, setQuery] = useState('');
+
+  const groups = useMemo(() => {
+    const ownerOf = (id: string) => {
+      const n = byId.get(id);
+      const p = n?.parent ? byId.get(n.parent) : undefined;
+      return p && p.kind === 'class' ? p.name : (id.split('/').pop() ?? id).split('.')[0];
+    };
+    const out = new Map<string, ImplGroup>();
+    for (const e of edges) {
+      if (!e.alt) continue;
+      const key = e.alt.slice(e.alt.lastIndexOf('#') + 1); // IPaystackService.FetchBanks
+      const dot = key.lastIndexOf('.');
+      const iface = key.slice(0, dot);
+      const method = key.slice(dot + 1);
+      const gk = iface || `.${method}`;
+      let g = out.get(gk);
+      if (!g) {
+        g = { iface, method, impls: new Map(), callers: new Set() };
+        out.set(gk, g);
+      }
+      if (!iface) g.method = method;
+      g.callers.add(e.from);
+      const cls = ownerOf(e.to);
+      let row = g.impls.get(cls);
+      if (!row) {
+        row = { cls, when: e.altWhen, isDefault: false, edges: [] };
+        g.impls.set(cls, row);
+      }
+      row.isDefault = row.isDefault || !!e.altDefault;
+      row.edges.push(e.id);
+    }
+    return [...out.values()].sort((a, b) => (a.iface ? 0 : 1) - (b.iface ? 0 : 1) || (a.iface || a.method).localeCompare(b.iface || b.method));
+  }, [edges, byId]);
+
+  if (!groups.length) return null;
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? groups.filter((g) => `${g.iface} ${g.method} ${[...g.impls.keys()].join(' ')}`.toLowerCase().includes(q))
+    : groups;
+  const edgeById = new Map(edges.map((e) => [e.id, e]));
+  const isOn = (id: string) => overrides[id]?.active ?? !!edgeById.get(id)?.altDefault;
+  const switched = groups.some((g) => [...g.impls.values()].some((r) => r.edges.some((id) => overrides[id]?.active !== undefined)));
+
+  return (
+    <section>
+      <details className="impls">
+        <summary>
+          <h3>Implementations</h3>
+          <span className="muted small">{groups.filter((g) => g.iface).length} interfaces · {groups.filter((g) => !g.iface).length} name matches</span>
+        </summary>
+        <p className="muted small">
+          Calls that reach one of several implementations. One is in use by default (from the DI registrations); switch them to see the
+          map as it runs in another environment.
+        </p>
+        <div className="impl-tools">
+          {groups.length > 5 && (
+            <input className="impl-filter" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter interfaces or classes…" spellCheck={false} />
+          )}
+          {switched && (
+            <button
+              className="link small"
+              onClick={() => {
+                const changes: Record<string, { active: undefined }> = {};
+                for (const g of groups) for (const r of g.impls.values()) for (const id of r.edges) changes[id] = { active: undefined };
+                setMany(changes);
+              }}
+            >
+              Back to defaults
+            </button>
+          )}
+        </div>
+        {shown.map((g) => (
+          <div key={g.iface || `.${g.method}`} className="impl-group">
+            <div className="impl-head">
+              <span className="mono">{g.iface || `${g.method}()`}</span>
+              <span className="muted small">{g.iface ? '' : 'matched by name · '}{g.callers.size} call{g.callers.size === 1 ? '' : 's'}</span>
+            </div>
+            {[...g.impls.values()].map((r) => {
+              const on = r.edges.filter(isOn).length;
+              return (
+                <Toggle
+                  key={r.cls}
+                  checked={on > 0}
+                  onChange={(v) => setMany(Object.fromEntries(r.edges.map((id) => [id, { active: v }])))}
+                  label={
+                    <span className="impl-row">
+                      <span className="mono">{r.cls}</span>
+                      {r.when && <span className="tag">{whenLabel(r.when)}</span>}
+                      {r.isDefault && <span className="tag">default</span>}
+                      {on > 0 && on < r.edges.length && <span className="tag warn">{on} of {r.edges.length} calls</span>}
+                    </span>
+                  }
+                />
+              );
+            })}
+            <details className="impl-callers">
+              <summary className="muted small">Where it's called</summary>
+              {[...g.callers].map((c) => (
+                <button key={c} className="link small mono" onClick={() => setFocus([`=${c}`])}>
+                  {byId.get(c)?.name ?? c}
+                </button>
+              ))}
+            </details>
+          </div>
+        ))}
+      </details>
+    </section>
+  );
+}
+
 /** Calls through an interface: pick which implementations run (one per environment, or several). */
 function AltChooser({ edge, siblings }: { edge: GraphEdge & { id: string }; siblings: (GraphEdge & { id: string })[] }) {
   const overrides = useApp((s) => s.edgeOverrides);
@@ -729,7 +871,7 @@ function AltChooser({ edge, siblings }: { edge: GraphEdge & { id: string }; sibl
       {siblings.map((x) => (
         <Toggle
           key={x.id}
-          label={<span className={x.id === edge.id ? 'mono' : 'mono muted'}>{label(x.to)}</span>}
+          label={<span className={x.id === edge.id ? 'mono' : 'mono muted'}>{label(x.to)}{x.altWhen ? ` · ${whenLabel(x.altWhen)}` : ''}</span>}
           checked={on(x)}
           onChange={(v) => setOv(x.id, { active: v })}
         />

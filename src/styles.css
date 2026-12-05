@@ -192,7 +192,19 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tag.bad { color: var(--bad); }
 .alt-chooser { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 8px; padding: 8px; border: 1px dashed var(--line); border-radius: 8px; }
 .react-flow__edge-path.edge-inactive { animation: none; }
-.alt-chooser .toggle-track { flex-shrink: 0; }
+.alt-chooser .toggle-track, .impls .toggle-track { flex-shrink: 0; }
+.impls > summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none; }
+.impls > summary h3 { margin: 0; }
+.impls > summary::before { content: '▸'; color: var(--muted); font-size: 11px; }
+.impls[open] > summary::before { content: '▾'; }
+.impl-tools { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.impl-filter { flex: 1; min-width: 0; background: var(--bg-3); border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: 5px 8px; font-size: 12px; }
+.impl-group { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--line); }
+.impl-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; font-size: 12px; }
+.impl-row { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 11px; }
+.impl-callers { margin-left: 2px; }
+.impl-callers > summary { cursor: pointer; }
+.impl-callers .link { display: block; text-align: left; padding: 2px 0; overflow-wrap: anywhere; }
 .alt-chooser .toggle .mono { overflow-wrap: anywhere; font-size: 11px; }
 
 .help ul { margin: 0; padding-left: 16px; line-height: 1.55; color: var(--text-2); }
@@ -307,6 +319,26 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .focus-chip button { display: grid; place-items: center; border: 0; background: none; padding: 2px; border-radius: 50%; color: var(--muted); }
 .focus-chip button:hover { color: var(--text); background: var(--bg-3); }
+.focus-suggest {
+  list-style: none; margin: 0; padding: 4px; display: flex; flex-direction: column; gap: 1px;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+  max-height: 340px; overflow: auto;
+}
+.focus-suggest button {
+  width: 100%; display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 8px;
+  text-align: left; padding: 6px 8px; border: 0; border-radius: 7px; background: none; color: var(--text); cursor: pointer;
+}
+.focus-suggest button.hi { background: var(--bg-3); }
+.focus-suggest .kind { grid-row: span 2; align-self: center; font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+.focus-suggest .s-name { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focus-suggest .s-where { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focus-suggest .s-hint { padding: 4px 8px 2px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; background: none; color: var(--muted); padding: 3px 8px; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: color-mix(in srgb, var(--accent) 22%, var(--bg-3)); color: var(--text); }
+.focus-meta { flex-wrap: wrap; row-gap: 4px; }
+.focus-meta > .muted { white-space: nowrap; }
 .focus-meta {
   display: flex; align-items: center; gap: 12px; font-size: 12px; padding: 4px 10px; align-self: flex-start;
   background: color-mix(in srgb, var(--bg-2) 92%, transparent); border: 1px solid var(--line); border-radius: 8px;
