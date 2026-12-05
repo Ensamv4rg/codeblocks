@@ -62,6 +62,8 @@ export function validateGraph(raw: unknown): { graph?: CodeGraph; errors: string
     if (!ids.has(ep.target)) errors.push(`Entrypoint "${ep.name}" targets unknown node "${ep.target}".`);
   }
   if (errors.length) return { errors };
+  // Model references to unknown nodes are dropped rather than rejected.
+  if (Array.isArray(g.refs)) g.refs = g.refs.filter((r) => ids.has(r.from) && ids.has(r.to));
   return {
     graph: { version: 1, name: g.name ?? 'Untitled', ...g, entrypoints: g.entrypoints ?? [] } as CodeGraph,
     errors,

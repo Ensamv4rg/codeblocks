@@ -17,6 +17,9 @@ const paths = {
   tag: 'M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9-9-9Zm5-4.5h.01',
   check: 'M5 12.5 10 17 19 7',
   x: 'M6 6l12 12M18 6 6 18',
+  filter: 'M4 5h16l-6 7.5V19l-4 2v-8.5L4 5Z',
+  layers: 'M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5',
+  target: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-5a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0-3.5h.01',
 } as const;
 
 export type IconName = keyof typeof paths;

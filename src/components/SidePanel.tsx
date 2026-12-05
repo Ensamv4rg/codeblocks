@@ -1,18 +1,20 @@
-import { useState } from 'react';
-import { useApp } from '../state/store';
+import { useMemo, useState } from 'react';
+import { IMPACT_TERM, useApp } from '../state/store';
 import { CLIENT_ID } from '../model/graph';
 import { serviceTime } from '../sim/engine';
 import { Slider, Sparkline, Toggle } from './Controls';
 import { fmtMs, fmtPct, fmtRps, nodeStatus, statusColor } from './format';
 import { tokens } from '../theme/themes';
 import { KIND_LABEL } from './Nodes';
-import type { EntryMetrics, NodeOverride, Scenario } from '../model/types';
+import { Icon } from './Icons';
+import type { EntryMetrics, NodeOverride, Scenario, SimEvent } from '../model/types';
 
 // Stable fallbacks so store selectors don't return a new object every time.
 const NO_OVERRIDE: NodeOverride = {};
 const NO_ENTRIES: EntryMetrics[] = [];
 const NO_SCENARIOS: Scenario[] = [];
 const NO_CHILDREN: string[] = [];
+const NO_EVENTS: SimEvent[] = [];
 
 export function SidePanel() {
   const selection = useApp((s) => s.selection);
@@ -20,7 +22,9 @@ export function SidePanel() {
     <aside className="panel">
       <SimulationSection />
       <EntrypointsSection />
+      <EventsSection />
       <ScenariosSection />
+      <ImpactSection />
       {selection?.type === 'node' && <NodeSection id={selection.id} />}
       {selection?.type === 'edge' && <EdgeSection id={selection.id} />}
       {!selection && <HelpSection />}
@@ -78,6 +82,42 @@ function SimulationSection() {
         format={(v) => `${v} ns`}
         onChange={(v) => setParams({ opNs: v })}
       />
+      <details className="outage-settings">
+        <summary>Outages and restarts</summary>
+        <Slider
+          label="Retry after outage"
+          value={params.retryAfterOutage}
+          min={0}
+          max={1}
+          step={0.05}
+          format={(v) => `${Math.round(v * 100)}%`}
+          modified={params.retryAfterOutage !== base.retryAfterOutage}
+          onChange={(v) => setParams({ retryAfterOutage: v })}
+        />
+        <Slider
+          label="Warm-up after restart"
+          value={params.warmupSec}
+          min={0}
+          max={60}
+          step={1}
+          format={(v) => (v === 0 ? 'instant' : `${v} s`)}
+          modified={params.warmupSec !== base.warmupSec}
+          onChange={(v) => setParams({ warmupSec: v })}
+        />
+        <Slider
+          label="Capacity when cold"
+          value={params.coldCapacity}
+          min={0.05}
+          max={1}
+          step={0.05}
+          format={(v) => `${Math.round(v * 100)}%`}
+          modified={params.coldCapacity !== base.coldCapacity}
+          onChange={(v) => setParams({ coldCapacity: v })}
+        />
+        <p className="muted small">
+          Failed requests partly come back when a service restarts, and it starts cold: the thundering herd.
+        </p>
+      </details>
       <Slider
         label="Sim speed"
         value={params.speed}
@@ -142,6 +182,35 @@ function EntrypointsSection() {
 
 const ENTRY_LIMIT = 6;
 
+const EVENT_ICON: Record<SimEvent['kind'], string> = {
+  down: '●', restored: '↻', herd: '⚡', recovered: '✓', stuck: '⚠',
+};
+
+function EventsSection() {
+  const events = useApp((s) => s.snapshot?.events ?? NO_EVENTS);
+  const select = useApp((s) => s.select);
+  const byId = useApp((s) => s.tree.byId);
+  if (!events.length) return null;
+  return (
+    <section>
+      <h3>Events</h3>
+      <ol className="events">
+        {[...events].reverse().slice(0, 12).map((e, i) => (
+          <li key={`${e.t}-${i}`} className={`event ev-${e.kind}`}>
+            <span className="ev-icon" aria-hidden="true">{EVENT_ICON[e.kind]}</span>
+            <span className="ev-body">
+              <button className="link ev-text" onClick={() => byId.has(e.node) && select({ type: 'node', id: e.node })}>
+                {e.text}
+              </button>
+              <span className="muted small">t = {e.t.toFixed(1)} s</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 function ScenariosSection() {
   const scenarios = useApp((s) => s.graph.scenarios ?? NO_SCENARIOS);
   const active = useApp((s) => s.activeScenario);
@@ -189,9 +258,12 @@ function NodeSection({ id }: { id: string }) {
   const select = useApp((s) => s.select);
   const children = useApp((s) => s.tree.children.get(id) ?? NO_CHILDREN);
   const byId = useApp((s) => s.tree.byId);
+  const focus = useApp((s) => s.focus);
+  const setFocus = useApp((s) => s.setFocus);
   if (!node) return null;
 
   const status = nodeStatus(m);
+  const focused = focus.includes('=' + id);
   const est = !isGroup && id !== CLIENT_ID ? serviceTime(node, params) : null;
 
   return (
@@ -202,6 +274,15 @@ function NodeSection({ id }: { id: string }) {
       <div className="muted small mono">{node.id}</div>
       {node.src && <div className="muted small mono">{node.src}</div>}
       {node.description && <p className="desc">{node.description}</p>}
+      <div className="row">
+        <button
+          className={`btn small-btn ${focused ? 'on' : ''}`}
+          onClick={() => setFocus(focused ? focus.filter((t) => t !== '=' + id) : [...focus, '=' + id])}
+          title="Show only this and what it talks to"
+        >
+          <Icon name="target" size={14} /> {focused ? 'Unfocus' : 'Focus here'}
+        </button>
+      </div>
 
       {node.cost && (
         <div className="kv">
@@ -291,6 +372,7 @@ function NodeSection({ id }: { id: string }) {
         </div>
       )}
 
+      <ModelRefsList id={id} />
       {isGroup && (
         <div className="children">
           <div className="muted small">Inside</div>
@@ -301,6 +383,122 @@ function NodeSection({ id }: { id: string }) {
           ))}
         </div>
       )}
+    </section>
+  );
+}
+
+const REF_WORD: Record<string, string> = { reads: 'reads', writes: 'writes', creates: 'creates', uses: 'uses', has: 'contains' };
+
+/** For a function: the data models it touches. */
+function ModelRefsList({ id }: { id: string }) {
+  const refs = useApp((s) => s.graph.refs);
+  const byId = useApp((s) => s.tree.byId);
+  const select = useApp((s) => s.select);
+  const mine = useMemo(() => (refs ?? []).filter((r) => r.from === id), [refs, id]);
+  if (!mine.length || byId.get(id)?.kind === 'model') return null;
+  return (
+    <div className="model-refs">
+      <div className="muted small">Data models</div>
+      {mine.map((r) => (
+        <div key={r.to + r.kind} className="model-ref">
+          <button className="link" onClick={() => select({ type: 'node', id: r.to })}>{byId.get(r.to)?.name}</button>
+          <span className="muted small">
+            {REF_WORD[r.kind]}
+            {r.fields?.length ? ` ${r.fields.join(', ')}` : ''}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** What a change to the selected data model affects. */
+function ImpactSection() {
+  const impact = useApp((s) => s.impact);
+  const byId = useApp((s) => s.tree.byId);
+  const setImpact = useApp((s) => s.setImpact);
+  const simulate = useApp((s) => s.simulateImpact);
+  const focus = useApp((s) => s.focus);
+  const setFocus = useApp((s) => s.setFocus);
+  const focused = focus.includes(IMPACT_TERM);
+  const select = useApp((s) => s.select);
+  const [showAll, setShowAll] = useState(false);
+  if (!impact) return null;
+  const model = byId.get(impact.model);
+  const fields = model?.fields ?? [];
+  const picked = new Set(impact.fields);
+  const togglePick = (f: string) =>
+    setImpact(impact.model, picked.has(f) ? impact.fields.filter((x) => x !== f) : [...impact.fields, f]);
+  const list = (items: { id: string; how: string }[]) =>
+    (showAll ? items : items.slice(0, 8)).map((d) => (
+      <li key={d.id}>
+        <button className="link" onClick={() => select({ type: 'node', id: d.id })}>{byId.get(d.id)?.name ?? d.id}</button>
+        <span className="muted small"> {d.how}</span>
+      </li>
+    ));
+
+  return (
+    <section className="impact-section">
+      <h3>
+        Change impact
+        <button className="link small" onClick={() => setImpact(null)}>Clear</button>
+      </h3>
+      <div className="impact-model">
+        <span className="kind-tag kind-model">model</span>
+        <button className="link" onClick={() => select({ type: 'node', id: impact.model })}><b>{model?.name}</b></button>
+      </div>
+      {fields.length > 0 && (
+        <>
+          <div className="muted small">Pick the fields you're changing (none = the whole model):</div>
+          <div className="field-picks">
+            {fields.map((f) => (
+              <button key={f.name} className={`field-chip ${picked.has(f.name) ? 'picked' : ''}`} onClick={() => togglePick(f.name)} title={f.type}>
+                {f.name}
+                {f.type && <span className="muted"> {f.type}</span>}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="impact-counts">
+        <span className="imp imp-direct"><b>{impact.direct.length}</b> touch it</span>
+        <span className="imp imp-possible"><b>{impact.possible.length}</b> may be affected</span>
+        <span className="imp imp-upstream"><b>{impact.upstream.length}</b> upstream</span>
+      </div>
+      {impact.direct.length > 0 && (
+        <>
+          <div className="muted small">Directly affected</div>
+          <ul className="impact-list">{list(impact.direct)}</ul>
+        </>
+      )}
+      {impact.possible.length > 0 && (
+        <>
+          <div className="muted small">Possibly affected</div>
+          <ul className="impact-list">{list(impact.possible)}</ul>
+        </>
+      )}
+      {(impact.direct.length > 8 || impact.possible.length > 8) && (
+        <button className="link small" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show fewer' : 'Show all'}</button>
+      )}
+      {impact.entrypoints.length > 0 && (
+        <>
+          <div className="muted small">Entrypoints that can reach it</div>
+          <div className="tags">{impact.entrypoints.slice(0, 12).map((e) => <span key={e} className="tag">{e}</span>)}</div>
+        </>
+      )}
+      <div className="row">
+        <button
+          className={`btn small-btn ${focused ? 'on' : ''}`}
+          onClick={() => setFocus(focused ? focus.filter((t) => t !== IMPACT_TERM) : [...focus, IMPACT_TERM], false)}
+        >
+          <Icon name="target" size={14} /> {focused ? 'Show everything' : 'Show only affected'}
+        </button>
+        {impact.direct.length > 0 && (
+          <button className="btn small-btn danger-btn" onClick={simulate} title="Make the directly affected code fail, and watch what breaks">
+            Simulate as broken
+          </button>
+        )}
+      </div>
     </section>
   );
 }

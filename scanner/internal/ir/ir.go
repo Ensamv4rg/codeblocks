@@ -16,6 +16,11 @@ type File struct {
 	Vars map[string]string
 	// Route registrations whose handler is a named function, e.g. app.post('/x', handler).
 	RouteRefs []RouteRef
+	// Module-level values: name -> expression text (BASE_URL = os.environ["X"]).
+	Consts map[string]string
+	// Assignments to members anywhere in the file, e.g. object initialisers
+	// (new Options { SiteUrl = "..." }): member name -> expressions.
+	MemberAssigns map[string][]string
 }
 
 type Import struct {
@@ -33,6 +38,17 @@ type Class struct {
 	Fields     map[string]string // field name -> type
 	Decorators []string
 	Interface  bool
+	// Field/property initialisers and assignments: name -> expression text.
+	Consts map[string]string
+	// Declared fields in source order, with the type as written (List<OrderLine>).
+	FieldOrder []string
+	FieldRaw   map[string]string
+}
+
+// Access is obj.field inside a function (order.total, self.repo).
+type Access struct {
+	Obj, Field string
+	Write      bool
 }
 
 type RouteRef struct {
@@ -46,6 +62,9 @@ type Func struct {
 	Decorators []string
 	Vars       map[string]string // params and locals -> type
 	Params     []string          // parameter names in order (without self/this)
+	Consts     map[string]string // local variables -> the expression assigned
+	Accesses   []Access          // member reads/writes on variables and fields
+	Creates    []string          // types constructed (new Order(...), Order(...))
 	Calls      []*Call
 	Loops      []Cost // cost multiplier inside each loop body
 	Unknown    []string

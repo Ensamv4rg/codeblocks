@@ -15,7 +15,7 @@
 import { normalizeEdges, type NEdge } from '../model/graph';
 import { opsFor } from '../model/complexity';
 import type {
-  CodeGraph, EdgeMetrics, EdgeOverride, GraphEdge, GraphNode, IoClass, NodeKind, NodeMetrics,
+  CodeGraph, EdgeMetrics, EdgeOverride, GraphEdge, GraphNode, SimEvent, IoClass, NodeKind, NodeMetrics,
   NodeOverride, SimParams, Snapshot,
 } from '../model/types';
 
@@ -30,7 +30,7 @@ export const IO_BASE_MS: Record<IoClass, number> = {
 
 const DEFAULT_IO: Record<NodeKind, IoClass> = {
   service: 'cpu', module: 'cpu', class: 'cpu', function: 'cpu', client: 'cpu',
-  datastore: 'db', external: 'http', queue: 'queue',
+  datastore: 'db', external: 'http', queue: 'queue', model: 'cpu',
 };
 
 const DEFAULT_CONCURRENCY: Partial<Record<NodeKind, number>> = {
@@ -42,7 +42,33 @@ const DEFAULT_CONCURRENCY: Partial<Record<NodeKind, number>> = {
 /** Requests that can wait per unit of concurrency before the node sheds load. */
 const QUEUE_PER_SLOT = 50;
 
-export const DEFAULT_PARAMS: SimParams = { rpsMultiplier: 1, n: 200, opNs: 20, speed: 1 };
+export const DEFAULT_PARAMS: SimParams = {
+  rpsMultiplier: 1, n: 200, opNs: 20, speed: 1,
+  retryAfterOutage: 0.3, warmupSec: 15, coldCapacity: 0.3,
+};
+
+/** How long pent-up requests take to come back after a restart (time constant, seconds). */
+const HERD_RELEASE_SEC = 2;
+/** Overloaded this long after a restart = stuck (retries keep it saturated). */
+const STUCK_AFTER_SEC = 60;
+
+interface Life {
+  deferred: number; // requests waiting to come back
+  restoredAt: number | null;
+  baseline: number; // normal arrival rate (EMA while healthy)
+}
+
+interface Outage {
+  id: string; // the node that was taken down (may be a service or module)
+  name: string;
+  leaves: string[];
+  downAt: number;
+  restoredAt: number | null;
+  deferredAtRestore: number;
+  peakRatio: number; // max arrival / capacity across its leaves since the restore
+  herdReported: boolean;
+  done: boolean;
+}
 
 /** Calls per request along an edge; calls inside a loop grow with n. */
 export function callsPer(e: GraphEdge, n: number): number {
@@ -70,6 +96,11 @@ export class Simulator {
   private nodes: Record<string, NodeMetrics> = {};
   private edgeM: Record<string, EdgeMetrics> = {};
   private t = 0;
+  private life = new Map<string, Life>();
+  private outages = new Map<string, Outage>();
+  private events: SimEvent[] = [];
+  private names = new Map<string, string>();
+  private leavesUnder = new Map<string, string[]>();
 
   params: SimParams;
   nodeOv: Record<string, NodeOverride> = {};
@@ -97,6 +128,13 @@ export class Simulator {
     for (const ep of graph.entrypoints) {
       this.entryRps.set(ep.target, (this.entryRps.get(ep.target) ?? 0) + ep.rps);
     }
+    for (const n of graph.nodes) this.names.set(n.id, n.name);
+    for (const leaf of this.leaves) {
+      for (const id of [leaf.id, ...(this.ancestors.get(leaf.id) ?? [])]) {
+        if (!this.leavesUnder.has(id)) this.leavesUnder.set(id, []);
+        this.leavesUnder.get(id)!.push(leaf.id);
+      }
+    }
     this.reset();
   }
 
@@ -104,6 +142,99 @@ export class Simulator {
     this.t = 0;
     this.nodes = {};
     this.edgeM = {};
+    this.life.clear();
+    this.events = [];
+    this.outages.clear();
+    // Whatever is down now has been down since the start.
+    for (const [id, ov] of Object.entries(this.nodeOv)) if (ov.killed) this.startOutage(id);
+  }
+
+  /** Applies new overrides, noticing which nodes were taken down or brought back. */
+  setOverrides(nodes: Record<string, NodeOverride>, edges: Record<string, EdgeOverride>) {
+    const before = new Set(Object.keys(this.nodeOv).filter((id) => this.nodeOv[id]?.killed));
+    const after = new Set(Object.keys(nodes).filter((id) => nodes[id]?.killed));
+    this.nodeOv = nodes;
+    this.edgeOv = edges;
+    for (const id of after) if (!before.has(id)) this.startOutage(id);
+    for (const id of before) if (!after.has(id)) this.restore(id);
+  }
+
+  private emit(kind: SimEvent['kind'], node: string, text: string) {
+    this.events.push({ t: this.t, kind, node, text });
+    if (this.events.length > 60) this.events.shift();
+  }
+
+  private lifeOf(id: string): Life {
+    let l = this.life.get(id);
+    if (!l) {
+      l = { deferred: 0, restoredAt: null, baseline: 0 };
+      this.life.set(id, l);
+    }
+    return l;
+  }
+
+  private startOutage(id: string) {
+    const name = this.names.get(id) ?? id;
+    this.outages.set(id, {
+      id, name, leaves: this.leavesUnder.get(id) ?? [id], downAt: this.t, restoredAt: null,
+      deferredAtRestore: 0, peakRatio: 0, herdReported: false, done: false,
+    });
+    this.emit('down', id, `${name} went down`);
+  }
+
+  private restore(id: string) {
+    const o = this.outages.get(id);
+    const name = this.names.get(id) ?? id;
+    let deferred = 0;
+    for (const leaf of o?.leaves ?? this.leavesUnder.get(id) ?? [id]) {
+      const l = this.lifeOf(leaf);
+      l.restoredAt = this.t;
+      deferred += l.deferred;
+    }
+    if (o) {
+      o.restoredAt = this.t;
+      o.deferredAtRestore = deferred;
+      o.peakRatio = 0;
+    }
+    const outageFor = o ? ` after ${fmtSec(this.t - o.downAt)}` : '';
+    this.emit(
+      'restored',
+      id,
+      `${name} restarted${outageFor}` + (deferred >= 1 ? `; ${Math.round(deferred).toLocaleString()} pent-up requests are coming back` : ''),
+    );
+  }
+
+  /** Watches restarted nodes for a thundering herd, recovery, or a stuck overload. */
+  private watchOutages() {
+    const p = this.params;
+    for (const o of this.outages.values()) {
+      if (o.done || o.restoredAt === null) continue;
+      const since = this.t - o.restoredAt;
+      let worst = 0, backlog = 0, err = 0, deferred = 0;
+      for (const leaf of o.leaves) {
+        const m = this.nodes[leaf];
+        if (!m) continue;
+        if (Number.isFinite(m.capacity) && m.capacity > 0) worst = Math.max(worst, m.arrival / m.capacity);
+        backlog += m.backlog;
+        err = Math.max(err, m.err);
+        deferred += this.life.get(leaf)?.deferred ?? 0;
+      }
+      o.peakRatio = Math.max(o.peakRatio, worst);
+      if (!o.herdReported && worst > 1 && since < Math.max(p.warmupSec, HERD_RELEASE_SEC * 3)) {
+        o.herdReported = true;
+        this.emit('herd', o.id, `Thundering herd on ${o.name}: load reached ${worst.toFixed(1)}× its capacity while warming up` +
+          (o.deferredAtRestore >= 1 ? ` (${Math.round(o.deferredAtRestore).toLocaleString()} retried requests at once)` : ''));
+      }
+      const warm = since >= p.warmupSec;
+      if (warm && worst < 0.9 && backlog < 1 && err < 0.01 && deferred < 1) {
+        o.done = true;
+        this.emit('recovered', o.id, `${o.name} recovered ${fmtSec(since)} after restarting` +
+          (o.peakRatio > 1 ? ` (peak load ${o.peakRatio.toFixed(1)}× capacity)` : ''));
+      } else if (since > Math.max(STUCK_AFTER_SEC, p.warmupSec * 3)) {
+        o.done = true;
+        this.emit('stuck', o.id, `${o.name} is still overloaded ${fmtSec(since)} after restarting: retries and timeouts keep it saturated (a metastable failure). Reduce traffic, retries or timeouts to let it drain.`);
+      }
+    }
   }
 
   private isDown(id: string): boolean {
@@ -128,12 +259,33 @@ export class Simulator {
     const N: Record<string, NodeMetrics> = {};
     const E: Record<string, EdgeMetrics> = {};
 
+    // Pent-up requests come back after a restart.
+    for (const [id, l] of this.life) {
+      if (l.deferred > 0 && l.restoredAt !== null && !this.isDown(id)) {
+        const release = l.deferred * Math.min(1, dt / HERD_RELEASE_SEC);
+        l.deferred -= release;
+        if (l.deferred < 0.5) l.deferred = 0;
+        arr[id] = (arr[id] ?? 0) + release / dt;
+      }
+    }
+
     for (const node of this.leaves) {
       const id = node.id;
       const ov = this.nodeOv[id] ?? {};
       const lambda = arr[id] ?? 0;
-      const { ms: S, unknown } = serviceTime(node, params, ov.extraMs ?? 0);
       const down = this.isDown(id);
+      const life = this.life.get(id);
+      // Warm-up after a restart: less capacity and slower, recovering linearly.
+      let warmup: number | undefined;
+      if (!down && life?.restoredAt != null && params.warmupSec > 0) {
+        const w = Math.min(1, (this.t - life.restoredAt) / params.warmupSec);
+        if (w < 1) warmup = w;
+      }
+      const capMul = warmup === undefined ? 1 : params.coldCapacity + (1 - params.coldCapacity) * warmup;
+      const slow = warmup === undefined ? 1 : 1 + (1 - warmup) * 1.5;
+      const base = serviceTime(node, params, ov.extraMs ?? 0);
+      const S = base.ms * slow;
+      const unknown = base.unknown;
 
       // 2. downstream
       let downstreamMs = 0;
@@ -178,6 +330,10 @@ export class Simulator {
       }
 
       if (down) {
+        // Requests failing now; some will be retried when it comes back.
+        const l = this.lifeOf(id);
+        l.restoredAt = null;
+        l.deferred = Math.min(l.deferred + lambda * dt * params.retryAfterOutage, Math.max(l.baseline, lambda) * 120);
         N[id] = {
           arrival: lambda, served: 0, capacity: 0, util: 0, serviceMs: S, waitMs: 0,
           latencyMs: 1, err: 1, backlog: 0, down: true, degraded: false, unknown,
@@ -189,7 +345,7 @@ export class Simulator {
       const conc = ov.concurrency ?? node.concurrency ?? DEFAULT_CONCURRENCY[node.kind] ?? Infinity;
       const hold = S + downstreamMs;
       const bounded = Number.isFinite(conc);
-      const capacity = bounded ? conc / (hold / 1000) : Infinity;
+      const capacity = bounded ? (conc * capMul) / (hold / 1000) : Infinity;
       let backlog = 0;
       let shed = 0;
       let waitMs = 0;
@@ -204,7 +360,8 @@ export class Simulator {
         }
         // Sakasegawa's M/M/c approximation for the steady-state wait, plus the backlog drain time.
         const rho = Math.min(util, 0.98);
-        waitMs = (hold * Math.pow(rho, Math.sqrt(2 * (conc + 1)) - 1)) / (conc * (1 - rho));
+        const c = Math.max(1, conc * capMul);
+        waitMs = (hold * Math.pow(rho, Math.sqrt(2 * (c + 1)) - 1)) / (c * (1 - rho));
         waitMs += (backlog / capacity) * 1000;
       }
 
@@ -216,17 +373,25 @@ export class Simulator {
         serviceMs: S,
         waitMs,
         latencyMs: hold + waitMs,
-        err: 1 - (1 - shed) * success,
+        err: 1 - (1 - shed) * success * (1 - Math.min(1, Math.max(0, ov.errorRate ?? 0))),
         backlog,
         down: false,
         degraded,
         unknown,
+        warmup,
       };
+      // Normal load, learned while healthy (used to cap pent-up demand).
+      if (warmup === undefined) {
+        const l = this.lifeOf(id);
+        l.baseline = l.baseline === 0 ? lambda : l.baseline * 0.98 + lambda * 0.02;
+        if (l.deferred === 0) l.restoredAt = null;
+      }
     }
 
     this.nodes = N;
     this.edgeM = E;
     this.t += dt;
+    this.watchOutages();
   }
 
   snapshot(): Snapshot {
@@ -244,6 +409,11 @@ export class Simulator {
           success: 1 - (m?.err ?? 0),
         };
       }),
+      events: this.events,
     };
   }
+}
+
+function fmtSec(s: number): string {
+  return s >= 90 ? `${(s / 60).toFixed(1)} min` : `${s.toFixed(1)} s`;
 }

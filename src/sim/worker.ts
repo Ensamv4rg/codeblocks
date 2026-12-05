@@ -23,10 +23,7 @@ ctx.onmessage = (ev: MessageEvent<SimCommand>) => {
       if (sim) sim.params = { ...m.params };
       break;
     case 'overrides':
-      if (sim) {
-        sim.nodeOv = m.nodes;
-        sim.edgeOv = m.edges;
-      }
+      sim?.setOverrides(m.nodes, m.edges);
       break;
     case 'reset':
       sim?.reset();

@@ -38,7 +38,7 @@ var jsLike = spec{
 	imports:   mk("import_statement"),
 	skip:      mk("comment"),
 	paramDecl: mk("required_parameter", "optional_parameter"),
-	fieldDecl: mk("public_field_definition", "field_definition"),
+	fieldDecl: mk("public_field_definition", "field_definition", "property_signature"),
 	localDecl: mk("variable_declarator"),
 	assign:    mk("assignment_expression"),
 	heritage:  mk("class_heritage", "extends_clause", "implements_clause", "extends_type_clause"),

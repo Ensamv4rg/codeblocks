@@ -11,6 +11,24 @@ type Graph struct {
 	Nodes       []*Node      `json:"nodes"`
 	Edges       []*Edge      `json:"edges"`
 	Scenarios   []Scenario   `json:"scenarios,omitempty"`
+	// Who uses which data models (not data flow: these don't carry traffic).
+	Refs []Ref `json:"refs,omitempty"`
+}
+
+type Field struct {
+	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
+}
+
+// Ref: a function (or model) that depends on a model.
+//
+//	reads/writes: accesses these fields; creates: constructs it;
+//	uses: takes it as a parameter/variable or queries it; has: a model field of this type.
+type Ref struct {
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Kind   string   `json:"kind"`
+	Fields []string `json:"fields,omitempty"`
 }
 
 type Params struct {
@@ -33,15 +51,16 @@ type Cost struct {
 }
 
 type Node struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	Parent      string `json:"parent,omitempty"`
-	Language    string `json:"language,omitempty"`
-	Description string `json:"description,omitempty"`
-	Src         string `json:"src,omitempty"`
-	Cost        *Cost  `json:"cost,omitempty"`
-	Concurrency int    `json:"concurrency,omitempty"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Kind        string  `json:"kind"`
+	Parent      string  `json:"parent,omitempty"`
+	Language    string  `json:"language,omitempty"`
+	Description string  `json:"description,omitempty"`
+	Src         string  `json:"src,omitempty"`
+	Cost        *Cost   `json:"cost,omitempty"`
+	Concurrency int     `json:"concurrency,omitempty"`
+	Fields      []Field `json:"fields,omitempty"`
 }
 
 type Edge struct {

@@ -26,6 +26,8 @@ func File(p *ts.Parser, f *ir.File, src []byte) error {
 	if f.Vars == nil {
 		f.Vars = map[string]string{}
 	}
+	f.Consts = map[string]string{}
+	f.MemberAssigns = map[string][]string{}
 	w.children(tree.RootNode(), ctx{mult: ir.O1})
 	return nil
 }
@@ -112,6 +114,15 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 		w.visitCall(n, c)
 		return
 	case sp.newExpr[k]:
+		if c.fn != nil {
+			t := n.ChildByFieldName("type")
+			if t == nil {
+				t = n.ChildByFieldName("constructor")
+			}
+			if typ := normType(w.text(t)); typ != "" {
+				c.fn.Creates = append(c.fn.Creates, typ)
+			}
+		}
 		w.children(n, c)
 		return
 	case sp.forEach[k] || sp.forC[k] || sp.while[k] || sp.compr[k]:
@@ -139,15 +150,29 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 		w.children(n, inner)
 		return
 	case sp.fieldDecl[k] && c.class != nil && c.fn == nil:
+		w.recordField(n, c)
 		w.visitField(n, c)
+		w.recordFieldOrder(n, c)
+	case memberKinds[k] && c.fn != nil:
+		w.recordAccess(n, c)
+	case k == "assignment" && w.f.Lang == lang.Python && c.class != nil && c.fn == nil && n.ChildByFieldName("type") != nil:
+		// Python class-level annotated field: total: float = 0
+		name := w.text(n.ChildByFieldName("left"))
+		typ := w.text(n.ChildByFieldName("type"))
+		c.class.Fields[name] = normType(typ)
+		w.addField(c.class, name, typ)
 	case sp.localDecl[k]:
+		w.recordLocal(n, c)
 		if w.visitLocal(n, c) {
 			return
 		}
 	case sp.assign[k]:
+		w.recordAssign(n, c)
 		if w.visitAssign(n, c) {
 			return
 		}
+	case k == "assignment_expression" || k == "assignment":
+		w.recordAssign(n, c)
 	}
 	w.children(n, c)
 }
@@ -185,7 +210,7 @@ func (w *walker) visitClass(n *ts.Node, c ctx, iface bool) {
 		w.children(n, c)
 		return
 	}
-	cl := &ir.Class{Name: lastSegment(name), Line: line(n), Fields: map[string]string{}, Interface: iface}
+	cl := &ir.Class{Name: lastSegment(name), Line: line(n), Fields: map[string]string{}, Interface: iface, Consts: map[string]string{}, FieldRaw: map[string]string{}}
 	cl.Decorators = append(w.takeDecorators(), w.ownDecorators(n)...)
 	for _, ch := range named(n) {
 		if w.sp.heritage[ch.Kind()] {
@@ -251,7 +276,7 @@ func (w *walker) visitFunc(n *ts.Node, c ctx) {
 	if owner != "" { // C++ out-of-line definition: void Foo::bar() {}
 		className = owner
 		if !w.hasClass(owner) {
-			w.f.Classes = append(w.f.Classes, &ir.Class{Name: owner, Line: line(n), Fields: map[string]string{}})
+			w.f.Classes = append(w.f.Classes, &ir.Class{Name: owner, Line: line(n), Fields: map[string]string{}, Consts: map[string]string{}, FieldRaw: map[string]string{}})
 		}
 	}
 	if c.fn != nil && c.class == nil && owner == "" {
@@ -259,7 +284,7 @@ func (w *walker) visitFunc(n *ts.Node, c ctx) {
 		w.children(body, c)
 		return
 	}
-	fn := &ir.Func{Name: name, Class: className, Line: line(n), Decorators: decorators, Vars: map[string]string{}, File: w.f}
+	fn := &ir.Func{Name: name, Class: className, Line: line(n), Decorators: decorators, Vars: map[string]string{}, Consts: map[string]string{}, File: w.f}
 	w.params(n, fn, c.class)
 	w.f.Funcs = append(w.f.Funcs, fn)
 	w.visit(body, ctx{class: c.class, fn: fn, mult: ir.O1})
@@ -493,7 +518,7 @@ func (w *walker) visitLocal(n *ts.Node, c ctx) bool {
 }
 
 func (w *walker) namedLambda(name string, fnNode *ts.Node, c ctx) {
-	fn := &ir.Func{Name: name, Line: line(fnNode), Decorators: w.takeDecorators(), Vars: map[string]string{}, File: w.f}
+	fn := &ir.Func{Name: name, Line: line(fnNode), Decorators: w.takeDecorators(), Vars: map[string]string{}, Consts: map[string]string{}, File: w.f}
 	w.params(fnNode, fn, nil)
 	w.f.Funcs = append(w.f.Funcs, fn)
 	if body := fnNode.ChildByFieldName("body"); body != nil {
@@ -713,7 +738,7 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 		last := argNodes[len(argNodes)-1]
 		if strings.HasPrefix(path, "/") && (w.sp.lambda[last.Kind()] || last.Kind() == "identifier" || strings.HasSuffix(last.Kind(), "member_expression") || last.Kind() == "attribute") {
 			if w.sp.lambda[last.Kind()] {
-				fn := &ir.Func{Name: verb + " " + path, Line: line(n), Vars: map[string]string{}, File: w.f, RouteMethod: verb, RoutePath: path}
+				fn := &ir.Func{Name: verb + " " + path, Line: line(n), Vars: map[string]string{}, Consts: map[string]string{}, File: w.f, RouteMethod: verb, RoutePath: path}
 				w.params(last, fn, nil)
 				w.f.Funcs = append(w.f.Funcs, fn)
 				body := last.ChildByFieldName("body")
@@ -734,6 +759,9 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 		}
 	}
 
+	if c.fn != nil && w.f.Lang == lang.Python && name != "" && name[0] >= 'A' && name[0] <= 'Z' {
+		c.fn.Creates = append(c.fn.Creates, name) // Order(...) constructs an Order
+	}
 	if c.fn != nil && name != "" {
 		call := &ir.Call{
 			Name: name, Recv: normRecv(recv), Mult: c.mult, Fallback: c.fallback, Line: line(n), ReturnID: c.ret,
@@ -915,4 +943,209 @@ func normRecv(r string) string {
 	r = strings.TrimPrefix(r, "await ")
 	r = strings.NewReplacer("->", ".", "::", ".", "?.", ".", "!.", ".").Replace(r)
 	return strings.TrimRight(r, "!?") // _engine!.Start() / maybe?.Start()
+}
+
+// ---- values: what names are assigned, for resolving URLs and config keys ----
+
+var initRe = regexp.MustCompile(`(?s)[^=!<>+\-*/%&|^]=([^=>].*?);?\s*$`)
+
+// recordField keeps a field or property initialiser: string BaseUrl { get; } = "https://...".
+func (w *walker) recordField(n *ts.Node, c ctx) {
+	text := w.text(n)
+	name := ""
+	switch w.f.Lang {
+	case lang.CSharp:
+		if n.Kind() == "property_declaration" {
+			name = w.text(n.ChildByFieldName("name"))
+		} else {
+			for _, vd := range named(n) {
+				if vd.Kind() == "variable_declaration" {
+					for _, d := range named(vd) {
+						if d.Kind() == "variable_declarator" {
+							name = w.declName(d)
+							text = w.text(d)
+						}
+					}
+				}
+			}
+		}
+	case lang.Java:
+		for _, d := range named(n) {
+			if d.Kind() == "variable_declarator" {
+				name = w.declName(d)
+				text = w.text(d)
+			}
+		}
+	default:
+		name = w.declName(n)
+	}
+	if m := initRe.FindStringSubmatch(text); m != nil && name != "" {
+		setOnce(c.class.Consts, name, strings.TrimSpace(m[1]))
+	}
+}
+
+// recordLocal keeps local and module-level variable initialisers.
+func (w *walker) recordLocal(n *ts.Node, c ctx) {
+	target := w.f.Consts
+	if c.fn != nil {
+		target = c.fn.Consts
+	}
+	var decls []*ts.Node
+	var walk func(*ts.Node)
+	walk = func(x *ts.Node) {
+		switch x.Kind() {
+		case "variable_declarator", "init_declarator":
+			decls = append(decls, x)
+			return
+		}
+		for _, ch := range named(x) {
+			walk(ch)
+		}
+	}
+	if n.Kind() == "variable_declarator" {
+		decls = []*ts.Node{n}
+	} else {
+		walk(n)
+	}
+	for _, d := range decls {
+		name := w.declName(d)
+		val := d.ChildByFieldName("value")
+		text := ""
+		if val != nil {
+			text = w.text(val)
+		} else if m := initRe.FindStringSubmatch(w.text(d)); m != nil {
+			text = strings.TrimSpace(m[1])
+		}
+		if name != "" && text != "" {
+			setOnce(target, name, text)
+		}
+	}
+}
+
+// recordAssign keeps x = value / self.x = value / object initialiser members.
+func (w *walker) recordAssign(n *ts.Node, c ctx) {
+	left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return
+	}
+	lt := strings.TrimSpace(w.text(left))
+	rt := strings.TrimSpace(w.text(right))
+	if lt == "" || rt == "" || len(rt) > 400 {
+		return
+	}
+	name := lastSegment(lt)
+	switch {
+	case (strings.HasPrefix(lt, "self.") || strings.HasPrefix(lt, "this.")) && c.class != nil:
+		setOnce(c.class.Consts, name, rt)
+	case left.Kind() == "identifier" && c.fn != nil:
+		setOnce(c.fn.Consts, lt, rt)
+		if c.class != nil {
+			// C#/Java: a bare field name assigned in a method or object initialiser.
+			if _, isField := c.class.Fields[lt]; isField {
+				setOnce(c.class.Consts, lt, rt)
+			}
+		}
+	case left.Kind() == "identifier" && c.class != nil:
+		setOnce(c.class.Consts, lt, rt) // Python class attribute
+	case left.Kind() == "identifier":
+		setOnce(w.f.Consts, lt, rt)
+	}
+	if len(w.f.MemberAssigns[name]) < 5 {
+		w.f.MemberAssigns[name] = append(w.f.MemberAssigns[name], rt)
+	}
+}
+
+func setOnce(m map[string]string, k, v string) {
+	if m == nil || k == "" {
+		return
+	}
+	if _, ok := m[k]; !ok {
+		m[k] = v
+	}
+}
+
+// ---- models: fields and member accesses ----
+
+var memberKinds = map[string]bool{
+	"attribute": true, "member_expression": true, "member_access_expression": true,
+	"field_access": true, "field_expression": true,
+}
+
+func (w *walker) addField(cl *ir.Class, name, raw string) {
+	if name == "" {
+		return
+	}
+	if _, ok := cl.FieldRaw[name]; !ok {
+		cl.FieldOrder = append(cl.FieldOrder, name)
+	}
+	cl.FieldRaw[name] = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), ":"))
+}
+
+// recordFieldOrder keeps declared fields in order with their written types.
+func (w *walker) recordFieldOrder(n *ts.Node, c ctx) {
+	switch w.f.Lang {
+	case lang.Java:
+		typ := w.text(n.ChildByFieldName("type"))
+		for _, d := range named(n) {
+			if d.Kind() == "variable_declarator" {
+				w.addField(c.class, w.declName(d), typ)
+			}
+		}
+	case lang.CSharp:
+		if n.Kind() == "property_declaration" {
+			w.addField(c.class, w.text(n.ChildByFieldName("name")), w.text(n.ChildByFieldName("type")))
+			return
+		}
+		for _, vd := range named(n) {
+			if vd.Kind() == "variable_declaration" {
+				typ := w.text(vd.ChildByFieldName("type"))
+				for _, d := range named(vd) {
+					if d.Kind() == "variable_declarator" {
+						w.addField(c.class, w.declName(d), typ)
+					}
+				}
+			}
+		}
+	case lang.Cpp:
+		d := n.ChildByFieldName("declarator")
+		if d != nil && !strings.Contains(d.Kind(), "function") {
+			w.addField(c.class, w.declName(d), w.text(n.ChildByFieldName("type")))
+		}
+	default:
+		w.addField(c.class, w.declName(n), w.text(n.ChildByFieldName("type")))
+	}
+}
+
+// recordAccess keeps obj.field where obj is a variable or this/self.x.
+func (w *walker) recordAccess(n *ts.Node, c ctx) {
+	if len(c.fn.Accesses) >= 300 {
+		return
+	}
+	var obj, field *ts.Node
+	switch n.Kind() {
+	case "attribute":
+		obj, field = n.ChildByFieldName("object"), n.ChildByFieldName("attribute")
+	case "member_expression":
+		obj, field = n.ChildByFieldName("object"), n.ChildByFieldName("property")
+	case "member_access_expression":
+		obj, field = n.ChildByFieldName("expression"), n.ChildByFieldName("name")
+	case "field_access":
+		obj, field = n.ChildByFieldName("object"), n.ChildByFieldName("field")
+	case "field_expression":
+		obj, field = n.ChildByFieldName("argument"), n.ChildByFieldName("field")
+	}
+	if obj == nil || field == nil {
+		return
+	}
+	o := normRecv(w.text(obj))
+	if strings.Count(o, ".") > 1 || strings.ContainsAny(o, "()[] ") {
+		return
+	}
+	write := false
+	if p := n.Parent(); p != nil && (p.Kind() == "assignment" || p.Kind() == "assignment_expression" || p.Kind() == "augmented_assignment") {
+		if l := p.ChildByFieldName("left"); l != nil && l.Id() == n.Id() {
+			write = true
+		}
+	}
+	c.fn.Accesses = append(c.fn.Accesses, ir.Access{Obj: o, Field: w.text(field), Write: write})
 }

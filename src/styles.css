@@ -256,3 +256,88 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .card { position: relative; }
 .edge-halo, .edge-flow, .edge-lasso, .lightning { fill: none; pointer-events: none; }
 .comet-core { fill: #fff; }
+
+/* ---- outages: warm-up badge, events timeline ---- */
+.badge-warm {
+  font-size: 10px; color: var(--accent-2); border: 1px solid color-mix(in srgb, var(--accent-2) 60%, transparent);
+  padding: 0 5px; border-radius: 4px; white-space: nowrap;
+}
+.outage-settings { margin: 6px 0 2px; }
+.outage-settings summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 4px 0; }
+.outage-settings summary:hover { color: var(--text); }
+.outage-settings p { margin: 4px 0 8px; line-height: 1.4; }
+.events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.event { display: flex; gap: 9px; align-items: flex-start; }
+.ev-icon {
+  width: 20px; height: 20px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%;
+  font-size: 11px; background: var(--bg-3); border: 1px solid var(--line);
+}
+.ev-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ev-text { text-align: left; color: var(--text); font-size: 12px; line-height: 1.4; padding: 0; }
+.ev-text:hover { color: var(--accent); }
+.ev-down .ev-icon { color: var(--bad); }
+.ev-restored .ev-icon { color: var(--accent); }
+.ev-herd .ev-icon { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 60%, transparent); }
+.ev-recovered .ev-icon { color: var(--ok); }
+.ev-stuck .ev-icon { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 60%, transparent); }
+.ev-stuck .ev-text { color: var(--bad); }
+
+/* ---- focus filter ---- */
+.focus-bar { margin: 12px; display: flex; flex-direction: column; gap: 6px; max-width: min(560px, 60%); }
+.focus-input {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; min-height: 36px;
+  background: color-mix(in srgb, var(--bg-2) 94%, transparent); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 24px -14px var(--shadow); color: var(--muted); backdrop-filter: blur(10px);
+}
+.focus-input:focus-within { border-color: var(--accent); }
+.focus-input.active { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.focus-input input {
+  flex: 1; min-width: 180px; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; padding: 2px 0;
+}
+.focus-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 999px; font-size: 12px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-3)); color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.focus-chip button { display: grid; place-items: center; border: 0; background: none; padding: 2px; border-radius: 50%; color: var(--muted); }
+.focus-chip button:hover { color: var(--text); background: var(--bg-3); }
+.focus-meta {
+  display: flex; align-items: center; gap: 12px; font-size: 12px; padding: 4px 10px; align-self: flex-start;
+  background: color-mix(in srgb, var(--bg-2) 92%, transparent); border: 1px solid var(--line); border-radius: 8px;
+}
+.focus-toggle { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); cursor: pointer; }
+.btn.on { border-color: var(--accent); color: var(--accent); }
+
+/* ---- data models and change impact ---- */
+.kind-tag.kind-model { color: var(--accent-2); }
+.model-card { border-left-color: var(--accent-2); border-style: dashed; }
+html:not([data-theme='legacy']) .model-card { --sc: var(--accent-2); border-style: dashed; }
+.model-fields { display: flex; flex-wrap: wrap; gap: 4px; min-height: 18px; overflow: hidden; max-height: 40px; }
+.field-chip {
+  font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; padding: 0 6px; border-radius: 4px;
+  background: color-mix(in srgb, var(--accent-2) 10%, transparent); color: var(--text-2); border: 1px solid transparent;
+}
+button.field-chip { cursor: pointer; padding: 2px 7px; }
+.field-chip.picked { border-color: var(--bad); color: var(--text); background: color-mix(in srgb, var(--bad) 16%, transparent); }
+.field-picks { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 10px; }
+.impact-model { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.impact-counts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.imp { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.imp-direct { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
+.imp-possible { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.imp-upstream { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.impact-list { margin: 4px 0 10px; padding-left: 16px; line-height: 1.5; font-size: 12px; }
+.danger-btn { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, var(--line)) !important; }
+.model-refs { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; }
+.model-ref { display: flex; gap: 6px; align-items: baseline; }
+.link.small { font-size: 11px; }
+
+/* On the map: affected cards light up, everything else fades */
+.impact-active .react-flow__node-card .card:not([class*='impact-']) { opacity: 0.28; filter: saturate(0.5); }
+.impact-active .react-flow__edge:not(:has(.edge-impact)) { opacity: 0.18; }
+.card.impact-model { box-shadow: 0 0 0 2px var(--accent-2), 0 0 26px -4px var(--accent-2) !important; }
+.card.impact-direct { box-shadow: 0 0 0 2px var(--bad), 0 0 26px -6px var(--bad) !important; }
+.card.impact-possible { box-shadow: 0 0 0 2px var(--warn), 0 0 20px -8px var(--warn) !important; }
+.card.impact-upstream { box-shadow: 0 0 0 1.5px var(--accent) !important; }
+.edge-impact { stroke: var(--bad) !important; opacity: 0.9 !important; }
+.models-btn { width: auto !important; padding: 0 9px !important; gap: 5px; }
+.models-btn .count { font-size: 11.5px; font-variant-numeric: tabular-nums; }

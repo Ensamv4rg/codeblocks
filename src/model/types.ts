@@ -9,7 +9,8 @@ export type NodeKind =
   | 'datastore'
   | 'external'
   | 'queue'
-  | 'client';
+  | 'client'
+  | 'model';
 
 /** What kind of work a node does on its own (not counting what it calls). */
 export type IoClass = 'cpu' | 'cache' | 'db' | 'http' | 'queue' | 'disk';
@@ -46,6 +47,16 @@ export interface GraphNode {
    * pool...). Omit for in-process functions: they run on their caller's thread.
    */
   concurrency?: number;
+  /** Data models: their fields. */
+  fields?: { name: string; type?: string }[];
+}
+
+/** A dependency on a data model (no traffic): reads/writes fields, creates it, uses it, or (model) has it. */
+export interface ModelRef {
+  from: string;
+  to: string;
+  kind: 'reads' | 'writes' | 'creates' | 'uses' | 'has';
+  fields?: string[];
 }
 
 export interface GraphEdge {
@@ -76,6 +87,8 @@ export interface Entrypoint {
 
 export interface NodeOverride {
   killed?: boolean;
+  /** Share of requests that fail (0..1), e.g. code broken by a model change. */
+  errorRate?: number;
   extraMs?: number;
   concurrency?: number;
 }
@@ -96,6 +109,21 @@ export interface SimParams {
   opNs: number;
   /** Simulated seconds per real second. */
   speed: number;
+  /** Share of requests that failed during an outage and come back when it recovers (0..1). */
+  retryAfterOutage: number;
+  /** Seconds a restarted node takes to reach full capacity. */
+  warmupSec: number;
+  /** Capacity right after a restart, as a share of normal (0..1). */
+  coldCapacity: number;
+}
+
+export type SimEventKind = 'down' | 'restored' | 'herd' | 'recovered' | 'stuck';
+
+export interface SimEvent {
+  t: number;
+  kind: SimEventKind;
+  node: string;
+  text: string;
 }
 
 export interface Scenario {
@@ -116,6 +144,7 @@ export interface CodeGraph {
   scenarios?: Scenario[];
   /** Starting values for the simulation sliders. */
   defaults?: Partial<SimParams>;
+  refs?: ModelRef[];
 }
 
 // ---- simulation output ----
@@ -134,6 +163,8 @@ export interface NodeMetrics {
   down: boolean;
   degraded: boolean;
   unknown: boolean;
+  /** 0..1 while warming up after a restart. */
+  warmup?: number;
 }
 
 export interface EdgeMetrics {
@@ -157,4 +188,5 @@ export interface Snapshot {
   nodes: Record<string, NodeMetrics>;
   edges: Record<string, EdgeMetrics>;
   entries: EntryMetrics[];
+  events: SimEvent[];
 }

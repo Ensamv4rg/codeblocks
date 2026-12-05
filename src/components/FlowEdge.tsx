@@ -1,4 +1,5 @@
 import { memo, useMemo } from 'react';
+import { impactOf } from '../model/impact';
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, Position, type EdgeProps } from '@xyflow/react';
 import { useApp } from '../state/store';
 import { themeMeta } from '../theme/themes';
@@ -23,6 +24,12 @@ export const FlowEdge = memo(function FlowEdge(props: EdgeProps) {
   const showLabels = useApp((s) => s.showLabels);
   const theme = useApp((s) => s.appearance.theme);
   const fx = useApp((s) => s.fx);
+  const tree = useApp((s) => s.tree);
+  const impact = useApp((s) => s.impact);
+  const onImpactPath = useMemo(
+    () => !!impact && !!impactOf(tree, impact, props.source) && !!impactOf(tree, impact, props.target),
+    [impact, tree, props.source, props.target],
+  );
   // Fewer particles per link on big maps keeps the animation smooth.
   const maxParticles = useApp((s) => (s.visEdges.length > 300 ? 1 : s.visEdges.length > 120 ? 3 : 8));
   const meta = themeMeta(theme);
@@ -100,7 +107,7 @@ export const FlowEdge = memo(function FlowEdge(props: EdgeProps) {
       <BaseEdge
         id={id}
         path={path}
-        className={fancy ? `edge-base s-${status}` : undefined}
+        className={`${fancy ? `edge-base s-${status}` : ''} ${onImpactPath ? 'edge-impact' : ''}`}
         style={{
           stroke: color,
           strokeWidth: selected ? width + 1.5 : width,

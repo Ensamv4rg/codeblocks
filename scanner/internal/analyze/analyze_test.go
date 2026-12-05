@@ -270,3 +270,90 @@ func TestClientServer(t *testing.T) {
 		t.Errorf("round < 50 && more() is capped at 50: got %s", c)
 	}
 }
+
+func TestExternalServicesAreNamed(t *testing.T) {
+	g := scan(t, "../../testdata/client-server")
+	want := map[string]struct{ to, name string }{
+		"GeoClient.Lookup": {"ext:maps.example.com", "Example (maps.example.com)"}, // property initialiser via a local
+		"KeepAlive.Ping":   {"ext:cfg:keepalive_url", "Keepalive (KEEPALIVE_URL)"}, // config key, no value
+		"weather.today":    {"ext:api.weather.example.org", ""},                    // env var resolved in .env.example
+		"Mystery.Call":     {"ext:http:client/Mystery", "External HTTP · Mystery"}, // nothing to go on
+	}
+	names := map[string]string{}
+	for _, n := range g.Nodes {
+		names[n.ID] = n.Name
+	}
+	for from, w := range want {
+		e := findEdge(g, from, w.to)
+		if e == nil {
+			var got []string
+			for _, e := range g.Edges {
+				if strings.HasSuffix(e.From, from) {
+					got = append(got, e.To)
+				}
+			}
+			t.Errorf("%s: want a link to %s, got %v", from, w.to, got)
+			continue
+		}
+		if w.name != "" && names[w.to] != w.name {
+			t.Errorf("%s: node name %q, want %q", w.to, names[w.to], w.name)
+		}
+	}
+	if _, ok := names["ext:http"]; ok {
+		t.Error("there should be no catch-all External HTTP node")
+	}
+}
+
+func TestModels(t *testing.T) {
+	g := scan(t, "../../testdata/client-server")
+	nodes := map[string]*graph.Node{}
+	for _, n := range g.Nodes {
+		nodes[n.ID] = n
+	}
+	order := nodeBySuffix(t, g, "#Order")
+	if order.Kind != "model" {
+		t.Fatalf("Order should be a model, got %s", order.Kind)
+	}
+	var fields []string
+	for _, f := range order.Fields {
+		fields = append(fields, f.Name+":"+f.Type)
+	}
+	if strings.Join(fields, ",") != "id:int,customer:str,items:list[LineItem],total:float" {
+		t.Errorf("Order fields: %v", fields)
+	}
+	if nodeBySuffix(t, g, "#ItemDto").Kind != "model" {
+		t.Error("ItemDto should be a model")
+	}
+	if n := nodeBySuffix(t, g, "#Catalog"); n.Kind == "model" {
+		t.Error("Catalog has behaviour; it is not a model")
+	}
+
+	type want struct{ from, to, kind, fields string }
+	for _, w := range []want{
+		{"orders.checkout", "#Order", "writes", "total"},
+		{"orders.checkout", "#Order", "reads", "id,total"},
+		{"orders.receipt", "#Order", "reads", "customer,total"},
+		{"orders.price", "#Order", "reads", "items"},
+		{"#Order", "#LineItem", "has", "items"},
+		{"Catalog.Label", "#ItemDto", "reads", "Name,Price"},
+		{"Catalog.Make", "#ItemDto", "creates", ""},
+	} {
+		found := false
+		for _, r := range g.Refs {
+			if strings.HasSuffix(r.From, w.from) && strings.HasSuffix(r.To, w.to) && r.Kind == w.kind {
+				found = true
+				if got := strings.Join(r.Fields, ","); got != w.fields {
+					t.Errorf("%s -%s-> %s: fields %q, want %q", w.from, w.kind, w.to, got, w.fields)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("missing ref %s -%s-> %s", w.from, w.kind, w.to)
+		}
+	}
+	for _, e := range g.Edges {
+		if nodes[e.From] != nil && nodes[e.From].Kind == "model" || nodes[e.To] != nil && nodes[e.To].Kind == "model" {
+			t.Errorf("models must not carry traffic: %s -> %s", e.From, e.To)
+		}
+	}
+}

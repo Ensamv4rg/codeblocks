@@ -16,6 +16,7 @@ export async function layout(
   tree: Tree,
   expanded: Set<string>,
   visEdges: VisEdge[],
+  allowed: Set<string> | null = null,
 ): Promise<{ nodes: Node[]; edges: Edge[]; bounds: { x: number; y: number; width: number; height: number } }> {
   const containers = new Map<string, ElkNode>();
 
@@ -24,7 +25,7 @@ export async function layout(
       const box: ElkNode = {
         id,
         layoutOptions: { 'elk.padding': '[top=46,left=20,bottom=20,right=20]' },
-        children: tree.children.get(id)!.map(build),
+        children: tree.children.get(id)!.filter((c) => tree.shown(c, allowed)).map(build),
         edges: [],
       };
       containers.set(id, box);
@@ -44,7 +45,7 @@ export async function layout(
       'elk.layered.spacing.edgeNodeBetweenLayers': '30',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
     },
-    children: tree.roots.map(build),
+    children: tree.roots.filter((r) => tree.shown(r, allowed)).map(build),
     edges: [],
   };
   containers.set(ROOT, root);

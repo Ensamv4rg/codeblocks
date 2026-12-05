@@ -82,6 +82,7 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "\n  %d services, %d functions, %d routes, %d entrypoints, %d links\n", st.Services, st.Functions, st.Routes, st.Entrypoints, st.Edges)
 	fmt.Fprintf(os.Stderr, "  calls: %d resolved in the project (%d uncertain), %d to databases/caches/queues/APIs, %d left out (libraries)\n", st.CallsResolved, st.CallsMaybe, st.CallsExternal, st.CallsUnresolved)
+	fmt.Fprintf(os.Stderr, "  %d data models, %d model references\n", st.Models, len(g.Refs))
 	fmt.Fprintf(os.Stderr, "  %d HTTP wrapper functions found (their callers' URLs are followed)\n", st.Wrappers)
 	fmt.Fprintf(os.Stderr, "  %d functions with complexity \"?\" (bound not provable)\n", st.Unknown)
 	for _, d := range st.DroppedCycleEdges {

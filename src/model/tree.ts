@@ -16,6 +16,9 @@ export class Tree {
   /** Leaf-level edges, including the synthetic entrypoint edges. */
   readonly edges: NEdge[];
   readonly maxDepth: number;
+  /** Data-model leaves (no traffic; hidden unless asked for). */
+  readonly modelLeaves = new Set<string>();
+  readonly allLeaves = new Set<string>();
 
   constructor(readonly graph: CodeGraph) {
     const nodes = graph.entrypoints.length ? [clientNode(), ...graph.nodes] : graph.nodes;
@@ -42,6 +45,11 @@ export class Tree {
     for (const r of this.roots) walk(r, []);
     this.maxDepth = maxDepth;
     this.edges = [...entryEdges(graph), ...normalizeEdges(graph.edges)];
+    for (const [id, kids] of this.children) {
+      if (kids.length) continue;
+      this.allLeaves.add(id);
+      if (this.byId.get(id)?.kind === 'model') this.modelLeaves.add(id);
+    }
   }
 
   isGroup(id: string): boolean {
@@ -74,6 +82,39 @@ export class Tree {
     return b;
   }
 
+  /**
+   * Leaves matching a focus filter: a term matches a node's id, name or source
+   * path (case-insensitive), or "=id" for exactly that node; everything inside
+   * a match is included, and with `neighbors` also what it talks to directly.
+   * Returns null when there is no filter.
+   */
+  focusLeaves(terms: string[], neighbors: boolean): Set<string> | null {
+    const t = terms.map((x) => x.trim()).filter(Boolean);
+    if (!t.length) return null;
+    const matched = new Set<string>();
+    for (const [id, n] of this.byId) {
+      const hay = `${id}\n${n.name}\n${n.src ?? ''}`.toLowerCase();
+      if (t.some((term) => (term.startsWith('=') ? id === term.slice(1) : hay.includes(term.toLowerCase())))) {
+        for (const leaf of this.leavesUnder.get(id) ?? [id]) matched.add(leaf);
+      }
+    }
+    if (neighbors) {
+      for (const e of this.edges) {
+        if (matched.has(e.from) && !matched.has(e.to)) matched.add(e.to);
+      }
+      for (const e of this.edges) {
+        if (matched.has(e.to) && !matched.has(e.from) && this.byId.get(e.from)) matched.add(e.from);
+      }
+    }
+    return matched;
+  }
+
+  /** Whether a node has anything inside it that passes the focus filter. */
+  shown(id: string, allowed: Set<string> | null): boolean {
+    if (!allowed) return true;
+    return (this.leavesUnder.get(id) ?? [id]).some((l) => allowed.has(l));
+  }
+
   isVisible(id: string, expanded: Set<string>): boolean {
     return (this.ancestors.get(id) ?? []).every((a) => expanded.has(a));
   }
@@ -89,9 +130,10 @@ export interface VisEdge {
 }
 
 /** The edges visible at the current expansion, with the leaf edges each one stands for. */
-export function visibleEdges(tree: Tree, expanded: Set<string>): VisEdge[] {
+export function visibleEdges(tree: Tree, expanded: Set<string>, allowed: Set<string> | null = null): VisEdge[] {
   const out = new Map<string, VisEdge>();
   for (const e of tree.edges) {
+    if (allowed && (!allowed.has(e.from) || !allowed.has(e.to))) continue;
     const s = tree.rep(e.from, expanded);
     const t = tree.rep(e.to, expanded);
     if (s === t) continue;
@@ -119,6 +161,8 @@ export interface ViewNode {
   unknown: boolean;
   backlog: number;
   capacity: number;
+  /** 0..1 while warming up after a restart. */
+  warmup?: number;
 }
 
 export interface ViewEdge {
@@ -136,6 +180,7 @@ export function rollup(
   expanded: Set<string>,
   visEdges: VisEdge[],
   snap: Snapshot,
+  allowed: Set<string> | null = null,
 ): { nodes: Record<string, ViewNode>; edges: Record<string, ViewEdge> } {
   let edgeById = edgeIndex.get(tree);
   if (!edgeById) {
@@ -176,6 +221,7 @@ export function rollup(
   for (const [id] of tree.byId) {
     if (!tree.isVisible(id, expanded)) continue;
     if (tree.isGroup(id) && expanded.has(id)) continue;
+    if (!tree.shown(id, allowed)) continue;
 
     if (id === CLIENT_ID) {
       const rps = snap.entries.reduce((a, e) => a + e.rps, 0);
@@ -188,16 +234,19 @@ export function rollup(
       continue;
     }
 
-    const leaves = tree.leavesUnder.get(id) ?? [id];
+    const allLeaves = tree.leavesUnder.get(id) ?? [id];
+    const leaves = allowed ? allLeaves.filter((l) => allowed.has(l)) : allLeaves;
     // Leaves that receive traffic from outside this group: they define its latency/errors.
     const boundary = tree.boundary(id);
 
     let lat = 0, err = 0, util: number | null = null, backlog = 0, capacity = Infinity;
     let downCount = 0, degraded = false, unknown = false, wSum = 0;
+    let warmup: number | undefined;
     for (const l of leaves) {
       const m = snap.nodes[l];
       if (!m) continue;
       if (m.down) downCount++;
+      if (m.warmup !== undefined) warmup = Math.min(warmup ?? 1, m.warmup);
       if (m.degraded) degraded = true;
       if (m.unknown) unknown = true;
       backlog += m.backlog;
@@ -227,6 +276,7 @@ export function rollup(
       unknown,
       backlog,
       capacity,
+      warmup,
     };
   }
   return { nodes, edges };

@@ -1,4 +1,5 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
+import { impactOf } from '../model/impact';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { useApp } from '../state/store';
 import { fmtMs, fmtPct, fmtRps, nodeStatus } from './format';
@@ -13,6 +14,7 @@ export const KIND_LABEL: Record<NodeKind, string> = {
   external: 'external',
   queue: 'queue',
   client: 'traffic',
+  model: 'model',
 };
 
 /** A leaf, or a collapsed group. */
@@ -23,14 +25,47 @@ export const CardNode = memo(function CardNode({ id, selected }: NodeProps) {
   const inside = useApp((s) => s.tree.leavesUnder.get(id)?.length ?? 0);
   const killed = useApp((s) => !!s.nodeOverrides[id]?.killed);
   const toggle = useApp((s) => s.toggleExpand);
+  const tree = useApp((s) => s.tree);
+  const impact = useApp((s) => s.impact);
+  const refs = useApp((s) => s.graph.refs);
+  const usedBy = useMemo(() => (node?.kind === 'model' ? refs?.filter((r) => r.to === id).length ?? 0 : 0), [refs, node, id]);
+  const level = useMemo(() => impactOf(tree, impact, id), [tree, impact, id]);
   if (!node) return null;
 
-  const status = nodeStatus(m);
+  const status = node.kind === 'model' ? 'idle' : nodeStatus(m);
   const complexity = node.cost?.complexity;
   const unknown = !!complexity?.includes('?');
+  const impactClass = level ? `impact-${level}` : '';
+
+  if (node.kind === 'model' && !isGroup) {
+    const fields = node.fields ?? [];
+    return (
+      <div className={`card model-card kind-model ${selected ? 'selected' : ''} ${impactClass}`}>
+        <Handle type="target" position={Position.Left} />
+        {selected && <span className="lasso" aria-hidden="true" />}
+        <div className="card-head">
+          <span className="kind-tag kind-model">model</span>
+          <span className="card-name" title={node.id}>{node.name}</span>
+        </div>
+        <div className="model-fields">
+          {fields.slice(0, 4).map((f) => (
+            <span key={f.name} className={`field-chip ${impact?.model === id && impact.fields.includes(f.name) ? 'picked' : ''}`} title={f.type}>
+              {f.name}
+            </span>
+          ))}
+          {fields.length > 4 && <span className="muted small">+{fields.length - 4}</span>}
+        </div>
+        <div className="metrics">
+          <span><b>{fields.length}</b> fields</span>
+          <span><b>{usedBy}</b> references</span>
+        </div>
+        <Handle type="source" position={Position.Right} />
+      </div>
+    );
+  }
 
   return (
-    <div className={`card status-${status} kind-${node.kind} ${selected ? 'selected' : ''} ${isGroup ? 'collapsed-group' : ''}`}>
+    <div className={`card status-${status} kind-${node.kind} ${selected ? 'selected' : ''} ${isGroup ? 'collapsed-group' : ''} ${impactClass}`}>
       <Handle type="target" position={Position.Left} />
       <span className="pins" aria-hidden="true" />
       {selected && <span className="lasso" aria-hidden="true" />}
@@ -62,6 +97,11 @@ export const CardNode = memo(function CardNode({ id, selected }: NodeProps) {
         {killed && <span className="badge-down">DOWN</span>}
         {!killed && m?.down && <span className="badge-down">DOWN</span>}
         {m?.degraded && !m.down && <span className="badge-degraded">degraded</span>}
+        {m?.warmup !== undefined && !m.down && (
+          <span className="badge-warm" title="Warming up after a restart: reduced capacity">
+            warming {Math.round(m.warmup * 100)}%
+          </span>
+        )}
       </div>
       <div className="metrics">
         <span title="Requests per second">

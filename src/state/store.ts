@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { DEFAULT_PARAMS } from '../sim/engine';
 import type { SimCommand } from '../sim/protocol';
 import { rollup, Tree, visibleEdges, type ViewEdge, type ViewNode, type VisEdge } from '../model/tree';
+import { computeImpact, type Impact } from '../model/impact';
 import type {
   CodeGraph, EdgeOverride, NodeOverride, Scenario, SimParams, Snapshot,
 } from '../model/types';
@@ -38,6 +39,16 @@ interface AppState {
   /** DEFAULT_PARAMS with the graph's own defaults applied. */
   baseParams: SimParams;
   expanded: Set<string>;
+  /** Focus filter terms (path, service, module or "=id"). */
+  focus: string[];
+  focusNeighbors: boolean;
+  /** Leaves passing the focus filter, null = everything. */
+  allowed: Set<string> | null;
+  /** What a change to a data model would affect (null = not showing). */
+  impact: Impact | null;
+  showModels: boolean;
+  /** What the map shows: the focus filter, minus data models unless shown or involved. */
+  viewAllowed: Set<string> | null;
   visEdges: VisEdge[];
   visEdgeById: Record<string, VisEdge>;
   selection: Selection;
@@ -58,6 +69,11 @@ interface AppState {
   loadGraph(graph: CodeGraph): void;
   toggleExpand(id: string): void;
   setLevel(level: number): void;
+  setFocus(terms: string[], neighbors?: boolean): void;
+  setImpact(model: string | null, fields?: string[]): void;
+  setShowModels(v: boolean): void;
+  /** Makes the code a model change touches fail, to see what breaks. */
+  simulateImpact(): void;
   select(sel: Selection): void;
   setParams(p: Partial<SimParams>): void;
   setNodeOverride(id: string, ov: Partial<NodeOverride>): void;
@@ -72,6 +88,7 @@ interface AppState {
 }
 
 const HISTORY_LEN = 150;
+export const IMPACT_TERM = '@impact';
 
 const worker = new Worker(new URL('../sim/worker.ts', import.meta.url), { type: 'module' });
 const send = (cmd: SimCommand) => worker.postMessage(cmd);
@@ -83,11 +100,27 @@ function clean<T extends object>(o: T): T {
 }
 
 export const useApp = create<AppState>((set, get) => {
-  const derive = (tree: Tree, expanded: Set<string>, snapshot: Snapshot | null) => {
-    const visEdges = visibleEdges(tree, expanded);
+  // Data models have no traffic; they clutter the map unless asked for.
+  const viewAllowedFor = (tree: Tree, allowed: Set<string> | null, showModels: boolean, impact: Impact | null) => {
+    if (showModels || allowed || tree.modelLeaves.size === 0) return allowed;
+    const out = new Set<string>();
+    for (const l of tree.allLeaves) if (!tree.modelLeaves.has(l) || impact?.level.has(l)) out.add(l);
+    return out;
+  };
+
+  const derive = (
+    tree: Tree,
+    expanded: Set<string>,
+    snapshot: Snapshot | null,
+    focusAllowed = get().allowed,
+    showModels = get().showModels,
+    impact = get().impact,
+  ) => {
+    const allowed = viewAllowedFor(tree, focusAllowed, showModels, impact);
+    const visEdges = visibleEdges(tree, expanded, allowed);
     const visEdgeById = Object.fromEntries(visEdges.map((e) => [e.id, e]));
-    const view = snapshot ? rollup(tree, expanded, visEdges, snapshot) : { nodes: {}, edges: {} };
-    return { visEdges, visEdgeById, viewNodes: view.nodes, viewEdges: view.edges };
+    const view = snapshot ? rollup(tree, expanded, visEdges, snapshot, allowed) : { nodes: {}, edges: {} };
+    return { visEdges, visEdgeById, viewNodes: view.nodes, viewEdges: view.edges, viewAllowed: allowed };
   };
 
   const pushOverrides = () => {
@@ -100,6 +133,12 @@ export const useApp = create<AppState>((set, get) => {
     tree: null as unknown as Tree,
     baseParams: DEFAULT_PARAMS,
     expanded: new Set(),
+    focus: [],
+    focusNeighbors: true,
+    allowed: null,
+    impact: null,
+    showModels: false,
+    viewAllowed: null,
     visEdges: [],
     visEdgeById: {},
     selection: null,
@@ -121,9 +160,9 @@ export const useApp = create<AppState>((set, get) => {
       const expanded = tree.expandedForLevel(1);
       const baseParams = { ...DEFAULT_PARAMS, ...(graph.defaults ?? {}) };
       set({
-        graph, tree, expanded, selection: null, params: baseParams, baseParams,
+        graph, tree, expanded, selection: null, params: baseParams, baseParams, focus: [], allowed: null, impact: null,
         nodeOverrides: {}, edgeOverrides: {}, snapshot: null, history: [], activeScenario: null,
-        ...derive(tree, expanded, null),
+        ...derive(tree, expanded, null, null, get().showModels, null),
       });
       send({ type: 'load', graph, params: baseParams });
       send({ type: 'running', value: get().running });
@@ -144,6 +183,30 @@ export const useApp = create<AppState>((set, get) => {
       set({ expanded, ...derive(tree, expanded, snapshot) });
     },
 
+    setFocus(terms, neighbors) {
+      const { tree, snapshot } = get();
+      const focusNeighbors = neighbors ?? get().focusNeighbors;
+      let allowed = tree.focusLeaves(terms.filter((t) => t !== IMPACT_TERM), focusNeighbors);
+      // "@impact": everything a model change affects.
+      const impact = get().impact;
+      if (terms.includes(IMPACT_TERM) && impact) {
+        allowed = new Set(allowed ?? []);
+        for (const id of impact.level.keys()) for (const l of tree.leavesUnder.get(id) ?? [id]) allowed.add(l);
+      }
+      // Open the services and modules that hold what's in focus.
+      const expanded = new Set(allowed ? tree.expandedForLevel(1) : get().expanded);
+      if (allowed) {
+        const direct = new Set(allowed);
+        for (const leaf of direct) for (const a of tree.ancestors.get(leaf) ?? []) expanded.add(a);
+      }
+      set({ focus: terms, focusNeighbors, allowed, expanded, ...derive(tree, expanded, snapshot, allowed) });
+    },
+
+    setShowModels(showModels) {
+      const { tree, expanded, snapshot } = get();
+      set({ showModels, ...derive(tree, expanded, snapshot, get().allowed, showModels) });
+    },
+
     setLevel(level) {
       const { tree, snapshot } = get();
       const expanded = tree.expandedForLevel(level);
@@ -152,6 +215,32 @@ export const useApp = create<AppState>((set, get) => {
 
     select(selection) {
       set({ selection });
+      // Selecting a data model shows what depends on it.
+      const node = selection?.type === 'node' ? get().tree.byId.get(selection.id) : undefined;
+      if (node?.kind === 'model' && get().impact?.model !== node.id) get().setImpact(node.id, []);
+    },
+
+    setImpact(model, fields = []) {
+      const { tree, graph } = get();
+      const impact = model ? computeImpact(tree, graph.refs ?? [], model, fields) : null;
+      if (!impact && get().focus.includes(IMPACT_TERM)) {
+        set({ impact: null });
+        get().setFocus(get().focus.filter((t) => t !== IMPACT_TERM));
+      }
+      // Show the models involved (and open their modules) while the impact is on.
+      const expanded = new Set(get().expanded);
+      if (impact) for (const id of impact.level.keys()) if (tree.modelLeaves.has(id)) for (const a of tree.ancestors.get(id) ?? []) expanded.add(a);
+      set({ impact, expanded, ...derive(tree, expanded, get().snapshot, get().allowed, get().showModels, impact) });
+      if (impact && get().focus.includes(IMPACT_TERM)) get().setFocus(get().focus); // follow the new impact
+    },
+
+    simulateImpact() {
+      const impact = get().impact;
+      if (!impact) return;
+      const nodeOverrides = { ...get().nodeOverrides };
+      for (const d of impact.direct) nodeOverrides[d.id] = { ...nodeOverrides[d.id], errorRate: 1 };
+      set({ nodeOverrides, activeScenario: null });
+      pushOverrides();
     },
 
     setParams(p) {
@@ -217,9 +306,9 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     applySnapshot(snapshot) {
-      const { tree, expanded, visEdges } = get();
+      const { tree, expanded, visEdges, viewAllowed } = get();
       if (!tree) return;
-      const view = rollup(tree, expanded, visEdges, snapshot);
+      const view = rollup(tree, expanded, visEdges, snapshot, viewAllowed);
       const point: HistoryPoint = {
         t: snapshot.t,
         entries: snapshot.entries.map((e) => ({ latencyMs: e.latencyMs, success: e.success })),

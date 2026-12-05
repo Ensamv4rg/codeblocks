@@ -52,7 +52,8 @@ var manifests = []string{
 
 var configFiles = []string{
 	"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", ".env.example", ".env.sample",
-	"application.properties", "application.yml", "application.yaml", "appsettings.json", "settings.py", "config.py",
+	"application.properties", "application.yml", "application.yaml", "appsettings.json", "appsettings.Development.json",
+	"appsettings.Production.json", "settings.py", "config.py", ".env.local.example", "env.example",
 }
 
 func isTestFile(rel string) bool {

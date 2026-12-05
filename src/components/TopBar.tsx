@@ -20,6 +20,9 @@ export function TopBar({ mode }: { mode: Mode }) {
   const setLevel = useApp((s) => s.setLevel);
   const loadGraph = useApp((s) => s.loadGraph);
   const showLabels = useApp((s) => s.showLabels);
+  const showModels = useApp((s) => s.showModels);
+  const setShowModels = useApp((s) => s.setShowModels);
+  const modelCount = useApp((s) => s.tree.modelLeaves.size);
   const setShowLabels = useApp((s) => s.setShowLabels);
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +84,16 @@ export function TopBar({ mode }: { mode: Mode }) {
       >
         <Icon name="tag" />
       </button>
+      {modelCount > 0 && (
+        <button
+          className={`btn icon-btn models-btn ${showModels ? 'on' : ''}`}
+          onClick={() => setShowModels(!showModels)}
+          title={showModels ? 'Hide data models' : `Show the ${modelCount} data models (no traffic; select one to see what a change affects)`}
+          aria-pressed={showModels}
+        >
+          <Icon name="layers" /> <span className="count">{modelCount}</span>
+        </button>
+      )}
       <div className="spacer" />
       {error && <div className="load-error" onClick={() => setError(null)}>{error}</div>}
       <button className="btn primary" onClick={() => setImportOpen(true)}>

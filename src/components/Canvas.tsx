@@ -6,6 +6,7 @@ import {
 import { useApp } from '../state/store';
 import { layout } from '../layout/elk';
 import { CardNode, GroupBox } from './Nodes';
+import { FocusBar } from './FocusBar';
 import { FlowEdge } from './FlowEdge';
 import { nodeStatus, statusColor } from './format';
 import { themeMeta, tokens, type Effects, type Mode } from '../theme/themes';
@@ -20,6 +21,8 @@ export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
   const tree = useApp((s) => s.tree);
   const expanded = useApp((s) => s.expanded);
   const visEdges = useApp((s) => s.visEdges);
+  const allowed = useApp((s) => s.viewAllowed);
+  const impactOn = useApp((s) => !!s.impact);
   const select = useApp((s) => s.select);
   const toggleExpand = useApp((s) => s.toggleExpand);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -28,7 +31,7 @@ export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
 
   useEffect(() => {
     let cancelled = false;
-    layout(tree, expanded, visEdges).then((res) => {
+    layout(tree, expanded, visEdges, allowed).then((res) => {
       if (cancelled) return;
       setNodes(res.nodes);
       setEdges(res.edges);
@@ -38,7 +41,7 @@ export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
     return () => {
       cancelled = true;
     };
-  }, [tree, expanded, visEdges, setNodes, fitBounds]);
+  }, [tree, expanded, visEdges, allowed, setNodes, fitBounds]);
 
   return (
     <ReactFlow
@@ -56,7 +59,10 @@ export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
       minZoom={0.05}
       maxZoom={2.5}
       forceColorMode={mode}
-      className={`fx-${effects}`}
+      // Links (z 999) above service/module boxes, below cards (z 1000). React Flow's default
+      // would lift links into nested boxes above everything.
+      zIndexMode="manual"
+      className={`fx-${effects} ${impactOn ? 'impact-active' : ''}`}
     >
       {meta.background === 'grid' ? (
         <>
@@ -69,6 +75,7 @@ export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
         <Background variant={BackgroundVariant.Dots} gap={22} size={theme === 'legacy' ? 1 : 1.4} color={t.grid} />
       )}
       <Controls showInteractive={false} />
+      <FocusBar />
       <LiveMiniMap />
     </ReactFlow>
   );

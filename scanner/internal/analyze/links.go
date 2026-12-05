@@ -156,6 +156,7 @@ type link struct {
 	kind   linkKind
 	method string // HTTP method
 	url    string // URL or path text
+	expr   string // the argument expression the URL comes from
 	hint   string // text that may name the target service (env var, host)
 	topic  string
 }
@@ -218,7 +219,8 @@ var knownHosts = map[string]string{
 	"stripe.com": "Stripe API", "sendgrid.com": "SendGrid API", "twilio.com": "Twilio API",
 	"openai.com": "OpenAI API", "anthropic.com": "Anthropic API", "github.com": "GitHub API",
 	"googleapis.com": "Google APIs", "amazonaws.com": "AWS", "paypal.com": "PayPal API",
-	"slack.com": "Slack API", "mailgun.net": "Mailgun API",
+	"slack.com": "Slack API", "mailgun.net": "Mailgun API", "infisical.com": "Infisical",
+	"openweathermap.org": "OpenWeather API",
 }
 
 func set(xs ...string) map[string]bool {
@@ -251,7 +253,7 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 		first = c.Args[0]
 	}
 	httpLink := func(method string) *link {
-		return &link{kind: linkHTTP, method: method, url: strings.Join(c.Strings, ""), hint: first + " " + strings.Join(c.Strings, " ")}
+		return &link{kind: linkHTTP, method: method, url: strings.Join(c.Strings, ""), expr: first, hint: first + " " + strings.Join(c.Strings, " ")}
 	}
 
 	// Cache
@@ -301,7 +303,7 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 	case c.Recv == "cpr" && httpVerbOfRe.MatchString(lname):
 		return httpLink(strings.ToUpper(lname))
 	case name == "curl_easy_setopt" && strings.Contains(c.AllText, "CURLOPT_URL") && len(c.Args) >= 3:
-		return &link{kind: linkHTTP, method: "ANY", url: unquoteSimple(c.Args[2]), hint: c.Args[2]}
+		return &link{kind: linkHTTP, method: "ANY", url: unquoteSimple(c.Args[2]), expr: c.Args[2], hint: c.Args[2]}
 	case strings.Contains(strings.ToLower(recvType), "client") && httpVerbOfRe.MatchString(lname) && len(lname) <= 6 && urlish(c):
 		return httpLink(strings.ToUpper(lname))
 	}

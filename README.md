@@ -65,6 +65,9 @@ See [scanner/README.md](scanner/README.md) for what it recognises and its limits
 - **Links:** dots are requests. More dots means more traffic, slower dots mean higher latency. Green is healthy, amber is saturated, slow or degraded, red is failing. Dashed links are async (queues). Dotted links are calls the scanner couldn't resolve for certain.
 - **Experiments:** click a node to add latency, change its concurrency or take it down. Click a link to change its timeout, retries, link latency or fallback. The sliders at the top change traffic, input size *n* and cost per operation. The preset experiments come from the graph file.
 - **`?` complexity:** code whose complexity couldn't be proven, for example a loop bounded by data. It uses an assumed cost that you can override.
+- **Focus:** type a path, service, module or name in the box at the top left (several terms add up), or press **Focus here** on a node, to show just that part of the map, optionally with its direct neighbours. The rest of the system keeps simulating.
+- **Outages and restarts:** take something down and bring it back. While it's down, a share of failed requests ("Retry after outage") waits to come back. When it restarts it begins at reduced capacity ("Capacity when cold") and warms up over "Warm-up after restart". The **Events** list reports thundering herds (peak load against capacity), recovery times, and services still overloaded 60 s after restarting, which means retries and timeouts are keeping them saturated.
+- **Data models:** the layers button shows entities, DTOs and dataclasses. They carry no traffic, so they're hidden by default. Select one and pick the fields you'd change to see the **change impact**: the functions that read, write or create those fields, the ones that pass the model around, everything that calls them, and the entrypoints that can reach them. **Show only affected** narrows the map to that set, and **Simulate as broken** fails the directly affected code so you can watch the cascade.
 
 ## The model
 
@@ -122,7 +125,8 @@ Functions without a `concurrency` run on their caller's thread, so they add time
 }
 ```
 
-- **Node kinds:** `service`, `module`, `class`, `function`, `datastore`, `external`, `queue`
+- **Node kinds:** `service`, `module`, `class`, `function`, `datastore`, `external`, `queue`, `model`. Models list their `fields` (`[{ "name", "type" }]`).
+- **`refs`:** optional, `[{ "from", "to", "kind": "reads" | "writes" | "creates" | "uses" | "has", "fields": [...] }]`. These record who depends on which model; they don't carry traffic.
 - **Edge kinds:** `call`, `http`, `grpc`, `db`, `cache`, `queue`. Set `"sync": false` for async delivery and `"confidence": "maybe"` for unresolved calls.
 - **Complexity:** products of `1`, `n`, `n^k`, `log n` and `2^n`, e.g. `O(n log n)`, or `?`.
 

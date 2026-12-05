@@ -47,6 +47,24 @@ A call through an interface with several implementations becomes a *maybe* link 
 
 **Real-time pushes and mail.** SignalR `Clients.All/Group(...).SendAsync("Event")` and Socket.IO `io.emit("event")` become channels, and `hubConnection.On("Event")` / `socket.on("event")` handlers consume them. MailKit, `SmtpClient`, smtplib and nodemailer link to an SMTP server node.
 
+**Which external service a call reaches.** The URL expression is followed back to where its value comes from:
+- local variables, fields and properties, including their initialisers (`string SiteUrl { get; } = "https://..."`) and object initialisers
+- module constants and imported settings
+- environment and config lookups (`os.environ`, `process.env`, `IConfiguration["X"]`, `@Value("${x}")`, `getenv`), whose values are looked up in `.env.example`, compose files, `appsettings*.json` and `application.properties/yml`
+
+Each destination becomes its own node:
+- **a host:** "Infisical", "Stripe API", "Example (maps.example.com)"
+- **a config key without a value:** "Keepalive (KEEPALIVE_URL)"
+- **nothing to go on:** a node per calling class, "External HTTP · Foo"
+
+Taking one down doesn't take the others with it.
+
+**Data models.** Classes that are mostly data become `model` nodes with their fields:
+- entities (`@Entity`, `[Table]`), records, dataclasses, pydantic/SQLModel/Django models, TS interfaces
+- classes with fields and no behaviour
+
+`refs` record which functions read or write each field, create the model, or use it whole (as a parameter or variable, or in a query such as `session.query(Order)` or `_db.Orders`), and which models contain other models. Untyped lambda parameters (`t => t.User`) are attributed to a model when only one model the function works with has that field.
+
 **Databases, caches, queues, external APIs.** These come from tables of known client calls: cursors, JDBC, JPA/Spring Data repositories, EF Core, Dapper, Prisma, Django ORM, SQLAlchemy, Mongo, pqxx, Redis clients, Kafka/RabbitMQ/SQS producers and consumers (`@KafkaListener`, `consumer.subscribe`), Celery tasks, and SDKs such as Stripe and SendGrid. The flavour (PostgreSQL, MySQL, Kafka...) comes from the service's manifest, its imports, and `docker-compose`/config files.
 
 **Resilience settings.**

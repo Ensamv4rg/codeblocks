@@ -26,6 +26,7 @@ type Stats struct {
 	CallsResolved, CallsMaybe, CallsExternal, CallsUnresolved int
 	Unknown                                                   int
 	Wrappers                                                  int
+	Models                                                    int
 	DroppedCycleEdges                                         []string
 }
 
@@ -50,6 +51,7 @@ type builder struct {
 	order   []string
 	stats   Stats
 	queueFl map[*discover.Service]*flavor
+	modelID map[string]string // service/ModelName -> node id
 }
 
 var (
@@ -72,6 +74,7 @@ func Build(svcs []*discover.Service, rootCfg string, opt Options) (*graph.Graph,
 		fnID:    map[*ir.Func]string{},
 		edges:   map[string]*edgeAgg{},
 		queueFl: map[*discover.Service]*flavor{},
+		modelID: map[string]string{},
 	}
 	b.stats.Services = len(svcs)
 	b.hierarchy()
@@ -79,6 +82,7 @@ func Build(svcs []*discover.Service, rootCfg string, opt Options) (*graph.Graph,
 	b.stats.Routes = len(routes)
 	b.links(routes)
 	b.finishEdges()
+	b.modelRefs()
 	b.entrypoints(routes)
 	b.scenarios()
 	sort.SliceStable(b.g.Edges, func(i, j int) bool { return b.g.Edges[i].From < b.g.Edges[j].From })
@@ -116,13 +120,13 @@ func (b *builder) hierarchy() {
 		// Short module names: the file name, or the path when two files share a name.
 		stems := map[string]int{}
 		for _, f := range s.Files {
-			if len(f.Funcs) > 0 {
+			if len(f.Funcs) > 0 || b.hasModels(f) {
 				stems[stem(f.Rel)]++
 			}
 		}
 		for _, f := range s.Files {
 			b.stats.Files++
-			if len(f.Funcs) == 0 {
+			if len(f.Funcs) == 0 && !b.hasModels(f) {
 				continue
 			}
 			rel := strings.TrimPrefix(f.Rel, s.Dir+"/")
@@ -140,10 +144,22 @@ func (b *builder) hierarchy() {
 					owners[fn.Class] = true
 				}
 			}
-			collapse := top == 0 && len(owners) == 1
+			models := 0
+			for _, c := range f.Classes {
+				if b.isModel(f, c) && !owners[c.Name] {
+					models++
+				}
+			}
+			collapse := top == 0 && len(owners) == 1 && models == 0
+			collapsedModel := ""
 			if collapse {
 				for c := range owners {
 					modName = c
+					for _, cl := range f.Classes {
+						if cl.Name == c && b.isModel(f, cl) {
+							collapsedModel = c
+						}
+					}
 				}
 			}
 			idPath := strings.TrimSuffix(rel, path.Ext(rel))
@@ -151,11 +167,30 @@ func (b *builder) hierarchy() {
 				idPath = rel // keep the extension when file names collide (algos.py, algos.ts)
 			}
 			modID := uniqueID(b.nodes, svcID+"/"+idPath)
-			b.add(&graph.Node{ID: modID, Name: modName, Kind: "module", Parent: svcID, Description: f.Rel, Src: f.Rel})
+			modNode := b.add(&graph.Node{ID: modID, Name: modName, Kind: "module", Parent: svcID, Description: f.Rel, Src: f.Rel})
+			if collapsedModel != "" {
+				// A rich model (a class with methods) shown as its file: the module is the model.
+				for _, cl := range f.Classes {
+					if cl.Name == collapsedModel {
+						modNode.Kind, modNode.Fields = "model", fieldsOf(cl)
+					}
+				}
+				b.modelID[modelKey(s, collapsedModel)] = modID
+			}
 
 			classID := map[string]string{}
 			for _, c := range f.Classes {
-				if !owners[c.Name] || classID[c.Name] != "" {
+				if classID[c.Name] != "" {
+					continue
+				}
+				if !owners[c.Name] {
+					if b.isModel(f, c) {
+						// A data model without methods: a leaf with its fields.
+						id := uniqueID(b.nodes, modID+"#"+c.Name)
+						classID[c.Name] = id
+						b.add(&graph.Node{ID: id, Name: c.Name, Kind: "model", Parent: modID, Src: fmt.Sprintf("%s:%d", f.Rel, c.Line), Fields: fieldsOf(c)})
+						b.modelID[modelKey(s, c.Name)] = id
+					}
 					continue
 				}
 				if collapse {
@@ -165,7 +200,12 @@ func (b *builder) hierarchy() {
 				id := uniqueID(b.nodes, modID+"#"+c.Name)
 				classID[c.Name] = id
 				kind := "class"
-				b.add(&graph.Node{ID: id, Name: c.Name, Kind: kind, Parent: modID, Src: fmt.Sprintf("%s:%d", f.Rel, c.Line)})
+				var fields []graph.Field
+				if b.isModel(f, c) {
+					kind, fields = "model", fieldsOf(c)
+					b.modelID[modelKey(s, c.Name)] = id
+				}
+				b.add(&graph.Node{ID: id, Name: c.Name, Kind: kind, Parent: modID, Src: fmt.Sprintf("%s:%d", f.Rel, c.Line), Fields: fields})
 			}
 			for _, fn := range f.Funcs {
 				parent := modID
@@ -439,13 +479,19 @@ func wrapperLink(c *ir.Call, tw *wrapper) *link {
 	if tw.urlIdx < len(c.ArgStrs) {
 		strs = c.ArgStrs[tw.urlIdx]
 	}
-	return &link{kind: linkHTTP, method: method, url: strings.Join(strs, ""), hint: c.Args[tw.urlIdx] + " " + strings.Join(strs, " ")}
+	return &link{kind: linkHTTP, method: method, url: strings.Join(strs, ""), expr: c.Args[tw.urlIdx], hint: c.Args[tw.urlIdx] + " " + strings.Join(strs, " ")}
 }
 
 // httpEdge links a call to the route it reaches, or to an external host.
 // settingsFn is where timeouts and retries are read from (the wrapper, if any).
 func (b *builder) httpEdge(s *discover.Service, fn *ir.Func, c *ir.Call, l *link, routes []*route, settingsFn *ir.Func) {
 	from := b.fnID[fn]
+	// Follow the URL back to a host or config key; it can also name an internal service.
+	target := b.p.urlTarget(fn, l)
+	l.hint += " " + target.host + " " + target.key
+	if v := b.p.configValue(fn, target.key); v != "" {
+		l.hint += " " + v
+	}
 	matches, host := b.p.matchRoute(s, l, routes)
 	var aggs []*edgeAgg
 	if len(matches) > 0 {
@@ -453,17 +499,21 @@ func (b *builder) httpEdge(s *discover.Service, fn *ir.Func, c *ir.Call, l *link
 			aggs = append(aggs, b.edge(from, b.fnID[r.fn], "http", c, len(matches) > 1, r.method+" "+r.path))
 		}
 	} else {
-		to, name := "ext:http", "External HTTP"
-		if host != "" {
+		var to, name string
+		if strings.Contains(host, "(no matching route found)") {
 			to, name = "ext:"+host, host
-			for k, v := range knownHosts {
-				if strings.HasSuffix(host, k) {
-					to, name = "ext:"+strings.TrimSuffix(k, ".com"), v
-				}
+		} else {
+			if target.host == "" && host != "" {
+				target.host = host
 			}
+			to, name = b.p.externalNode(fn, target)
 		}
 		b.infra(to, name, "external", "http", 0)
-		aggs = append(aggs, b.edge(from, to, "http", c, false, ""))
+		note := ""
+		if target.key != "" {
+			note = "URL from " + target.key
+		}
+		aggs = append(aggs, b.edge(from, to, "http", c, false, note))
 	}
 	probe := c
 	if settingsFn != fn {
