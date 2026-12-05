@@ -479,7 +479,7 @@ func wrapperLink(c *ir.Call, tw *wrapper) *link {
 	if tw.urlIdx < len(c.ArgStrs) {
 		strs = c.ArgStrs[tw.urlIdx]
 	}
-	return &link{kind: linkHTTP, method: method, url: strings.Join(strs, ""), expr: c.Args[tw.urlIdx], hint: c.Args[tw.urlIdx] + " " + strings.Join(strs, " ")}
+	return &link{kind: linkHTTP, method: method, url: urlFromArg(c.Args[tw.urlIdx], strs), expr: c.Args[tw.urlIdx], hint: c.Args[tw.urlIdx] + " " + strings.Join(strs, " ")}
 }
 
 // httpEdge links a call to the route it reaches, or to an external host.

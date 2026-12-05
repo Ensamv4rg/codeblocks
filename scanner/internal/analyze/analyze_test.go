@@ -357,3 +357,13 @@ func TestModels(t *testing.T) {
 		}
 	}
 }
+
+func TestURLFromOptionsObject(t *testing.T) {
+	arg := `{ responseType: 'json', url: '/api/v1/users/', headers: { 'Content-Type': 'application/json' } }`
+	if got := urlFromArg(arg, []string{"json", "/api/v1/users/", "Content-Type", "application/json"}); got != "/api/v1/users/" {
+		t.Errorf("got %q", got)
+	}
+	if got := urlFromArg("BASE + '/a' + '/b'", []string{"/a", "/b"}); got != "/a/b" {
+		t.Errorf("got %q", got)
+	}
+}

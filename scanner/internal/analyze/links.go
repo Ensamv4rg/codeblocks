@@ -253,7 +253,7 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 		first = c.Args[0]
 	}
 	httpLink := func(method string) *link {
-		return &link{kind: linkHTTP, method: method, url: strings.Join(c.Strings, ""), expr: first, hint: first + " " + strings.Join(c.Strings, " ")}
+		return &link{kind: linkHTTP, method: method, url: urlFromArg(first, c.Strings), expr: first, hint: first + " " + strings.Join(c.Strings, " ")}
 	}
 
 	// Cache
@@ -393,6 +393,19 @@ func (p *project) isRepository(f *ir.Func, typ string) bool {
 		}
 	}
 	return false
+}
+
+var urlPropRe = regexp.MustCompile("(?i)\\b(?:url|uri|path|endpoint)['\"]?\\s*:\\s*[`'\"]([^`'\"]+)")
+
+// urlFromArg: for an options object ({ url: '/x', headers: {...} }) the url
+// property; otherwise the string pieces joined (BASE + "/x" + "/y").
+func urlFromArg(arg string, strs []string) string {
+	if strings.HasPrefix(strings.TrimSpace(arg), "{") {
+		if m := urlPropRe.FindStringSubmatch(arg); m != nil {
+			return m[1]
+		}
+	}
+	return strings.Join(strs, "")
 }
 
 func unquoteSimple(s string) string { return strings.Trim(strings.TrimSpace(s), "\"'`") }
