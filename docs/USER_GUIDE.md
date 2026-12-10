@@ -163,7 +163,13 @@ Select a model and pick the fields you would change. **Change impact** then list
 ## Appearance
 
 The palette button in the top bar sets:
-- **Theme:** Aurora, Blueprint, Circuit, TVA, or the original Legacy look.
+- **Theme:** Aurora, Blueprint, Circuit, TVA, Forest, or the original Legacy look. In **Forest**, links are branches:
+  - healthy ones are green with leaves
+  - struggling ones turn autumn gold
+  - failing ones turn red
+  - a branch whose target is down is bare
+
+  Requests travel as fireflies.
 - **Mode:** Light, Dark, or System to follow your computer's setting.
 - **Effects:** Full (glow, flowing light, lightning on failing links), Lite (glow only), Off (plain links, fastest), or Auto, which uses full effects and scales them down on big maps.
 

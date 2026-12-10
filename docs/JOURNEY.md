@@ -187,6 +187,19 @@ The Flutter app scanned as empty, so Dart support came first, with Go and Rust a
 
 Rescanning the other projects found two new, correct links: an SQLite store's queries, and the mobile client's token refresh matched to the backend route.
 
+## 16. The Forest theme
+
+A theme where links are branches. Each link is drawn as bark with the health colour running through it as sap. Twigs sprout along it, and their leaves show the link's state:
+
+| Link state | Leaves |
+|---|---|
+| Healthy | green |
+| Struggling | autumn gold |
+| Failing | red, swaying faster as if in a storm |
+| Target down | none: the branch is bare |
+
+Requests are fireflies, cards are bark slabs with a moss cap, and services are clearings. The twigs are placed along the same curve React Flow draws, seeded by the link's id so a branch keeps its shape, and they're skipped on very large maps to keep the map smooth.
+
 ## What's next
 
 - **More languages**: Kotlin, Swift, PHP, Ruby. Also service URLs from Kubernetes manifests.

@@ -2,7 +2,7 @@
 // variables on <html>, and the decoration lives in themes.css under
 // [data-theme=...]. "legacy" is the original look.
 
-export type ThemeId = 'aurora' | 'blueprint' | 'circuit' | 'tva' | 'legacy';
+export type ThemeId = 'aurora' | 'blueprint' | 'circuit' | 'tva' | 'forest' | 'legacy';
 export type ModeSetting = 'dark' | 'light' | 'system';
 export type Mode = 'dark' | 'light';
 export type EffectsSetting = 'auto' | 'full' | 'lite' | 'off';
@@ -62,7 +62,9 @@ export interface ThemeMeta {
   /** Canvas backdrop. */
   background: 'dots' | 'grid' | 'cross';
   /** Particle look. */
-  particle: 'dot' | 'comet' | 'pulse' | 'tick';
+  particle: 'dot' | 'comet' | 'pulse' | 'tick' | 'firefly';
+  /** Links drawn as branches: bark, twigs, and leaves coloured by health. */
+  branches?: boolean;
   /** Whether the theme draws glows, flowing light, lightning and the lasso. */
   fancy: boolean;
 }
@@ -72,6 +74,7 @@ export const THEMES: ThemeMeta[] = [
   { id: 'blueprint', name: 'Blueprint', blurb: 'An engineering drawing', edge: 'bezier', background: 'grid', particle: 'tick', fancy: true },
   { id: 'circuit', name: 'Circuit', blurb: 'Chips, traces and electrons', edge: 'smoothstep', background: 'cross', particle: 'pulse', fancy: true },
   { id: 'tva', name: 'TVA', blurb: 'Sacred timelines, amber CRTs', edge: 'bezier', background: 'grid', particle: 'comet', fancy: true },
+  { id: 'forest', name: 'Forest', blurb: 'Bark, branches and fireflies', edge: 'bezier', background: 'dots', particle: 'firefly', fancy: true, branches: true },
   { id: 'legacy', name: 'Legacy', blurb: 'The original look', edge: 'bezier', background: 'dots', particle: 'dot', fancy: false },
 ];
 
@@ -85,6 +88,36 @@ const kindsLight = {
 };
 
 export const PALETTES: Record<ThemeId, Record<Mode, Tokens>> = {
+  forest: {
+    dark: {
+      bg: '#0d140e', bg2: '#141e15', bg3: '#1b281c', line: 'rgba(160, 200, 130, 0.14)', lineStrong: 'rgba(160, 200, 130, 0.3)',
+      text: '#e6eed8', text2: '#c6d4b2', muted: '#8fa27c', accent: '#8fd16a', accent2: '#e9b949',
+      ok: '#8fd16a', warn: '#e9b949', bad: '#e2624b', down: '#6e5a48', idle: '#4d5a43', link: '#5a4632',
+      halo: '#d9f27a', track: 'rgba(160, 200, 130, 0.16)', utilTrack: 'rgba(160, 200, 130, 0.1)', toggleThumb: '#e6eed8',
+      primaryBg: 'linear-gradient(135deg, #5c9c45, #3b6e2e)', primaryBorder: 'rgba(143, 209, 106, 0.45)', primaryText: '#f3f8ea',
+      labelBg: 'rgba(20, 30, 21, 0.9)', glass: 'rgba(20, 30, 21, 0.93)', shadow: 'rgba(0, 0, 0, 0.6)',
+      grid: 'rgba(160, 200, 130, 0.09)', gridMajor: 'rgba(160, 200, 130, 0.14)', mask: 'rgba(13, 20, 14, 0.75)',
+      backdrop: 'rgba(5, 9, 5, 0.6)', stripe: 'rgba(226, 98, 75, 0.09)',
+      groupTint: 'rgba(143, 209, 106, 0.035)', groupTint2: 'rgba(233, 185, 73, 0.025)',
+      killedTint: 'rgba(226, 98, 75, 0.08)', boxMini: 'rgba(143, 209, 106, 0.14)',
+      service: '#9bd66f', module: '#5fb38a', function: '#c9e27a', datastore: '#e0a85a',
+      external: '#e88a9a', queue: '#c9a77c', client: '#b8a78a',
+    },
+    light: {
+      bg: '#eef2e3', bg2: '#fbfcf5', bg3: '#e3ead2', line: 'rgba(52, 80, 36, 0.16)', lineStrong: 'rgba(52, 80, 36, 0.34)',
+      text: '#1f2b1a', text2: '#384a2e', muted: '#617356', accent: '#3f7d3a', accent2: '#b07a1f',
+      ok: '#3f8f2f', warn: '#b7791f', bad: '#b8432f', down: '#a08672', idle: '#a8b59a', link: '#8b6b4a',
+      halo: '#7fae1f', track: 'rgba(52, 80, 36, 0.16)', utilTrack: 'rgba(52, 80, 36, 0.09)', toggleThumb: '#fbfcf5',
+      primaryBg: 'linear-gradient(135deg, #4f8f3f, #346b2b)', primaryBorder: 'transparent', primaryText: '#fbfcf5',
+      labelBg: 'rgba(251, 252, 245, 0.94)', glass: 'rgba(251, 252, 245, 0.95)', shadow: 'rgba(40, 55, 25, 0.16)',
+      grid: 'rgba(52, 80, 36, 0.12)', gridMajor: 'rgba(52, 80, 36, 0.18)', mask: 'rgba(238, 242, 227, 0.75)',
+      backdrop: 'rgba(30, 45, 20, 0.3)', stripe: 'rgba(184, 67, 47, 0.07)',
+      groupTint: 'rgba(63, 125, 58, 0.035)', groupTint2: 'rgba(176, 122, 31, 0.03)',
+      killedTint: 'rgba(184, 67, 47, 0.06)', boxMini: 'rgba(63, 125, 58, 0.14)',
+      service: '#3f7d3a', module: '#2f7a5e', function: '#6b8a14', datastore: '#a8661a',
+      external: '#b0465a', queue: '#8a6b3c', client: '#7a6a52',
+    },
+  },
   tva: {
     dark: {
       bg: '#120c07', bg2: '#1d140c', bg3: '#271b10', line: 'rgba(242, 170, 76, 0.16)', lineStrong: 'rgba(242, 170, 76, 0.36)',
