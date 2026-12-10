@@ -33,7 +33,7 @@ BUILD=/var/cache/codeblocks-build
 log() { echo "  - $*"; }
 
 # ---- Go toolchain ----
-GO_VERSION="$(awk '/^go /{print $2}' "$SRC/scanner/go.mod")"
+GO_VERSION="$(awk '/^go /{print $2}' "$SRC/scanner/go.mod" | tr -d '\r')"
 GO=/usr/local/go/bin/go
 if ! [ -x "$GO" ] || [ "$("$GO" env GOVERSION)" != "go$GO_VERSION" ]; then
   ARCH="$(dpkg --print-architecture)"

@@ -2,3 +2,6 @@
 *.sh text eol=lf
 *.service text eol=lf
 deploy/** text eol=lf
+# Read by Go tools and by deploy/install.sh on Linux: LF.
+go.mod text eol=lf
+go.sum text eol=lf
