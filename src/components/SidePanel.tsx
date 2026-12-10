@@ -7,7 +7,8 @@ import { fmtMs, fmtPct, fmtRps, nodeStatus, statusColor } from './format';
 import { tokens } from '../theme/themes';
 import { KIND_LABEL } from './Nodes';
 import { Icon } from './Icons';
-import type { EntryMetrics, GraphEdge, NodeOverride, Scenario, SimEvent } from '../model/types';
+import type { Entrypoint, EntryKind, EntryMetrics, GraphEdge, NodeOverride, Scenario, SimEvent, TrafficPattern } from '../model/types';
+import { ENTRY_KINDS, kindLabel, PATTERNS } from '../model/entries';
 
 // Stable fallbacks so store selectors don't return a new object every time.
 const NO_OVERRIDE: NodeOverride = {};
@@ -170,52 +171,224 @@ function SimulationSection() {
   );
 }
 
+/** "every 5 min", "daily wave (every 2 min)"... */
+function patternLabel(ep: Entrypoint): string {
+  const p = ep.periodSec ?? 60;
+  const per = p >= 3600 ? `${+(p / 3600).toFixed(1)} h` : p >= 60 ? `${+(p / 60).toFixed(1)} min` : `${p} s`;
+  switch (ep.pattern) {
+    case 'interval':
+      return `every ${per}`;
+    case 'wave':
+      return `daily wave over ${per}`;
+    case 'bursts':
+      return `bursts every ${per}`;
+    default:
+      return '';
+  }
+}
+
 function EntrypointsSection() {
-  const entries = useApp((s) => s.snapshot?.entries ?? NO_ENTRIES);
+  const all = useApp((s) => s.graph.entrypoints);
+  const metrics = useApp((s) => s.snapshot?.entries ?? NO_ENTRIES);
   const history = useApp((s) => s.history);
+  const edited = useApp((s) => Object.keys(s.entryEdits).length > 0);
+  const resetEntries = useApp((s) => s.resetEntries);
+  const select = useApp((s) => s.select);
   const [showAll, setShowAll] = useState(false);
-  if (!entries.length) return null;
-  // Worst first: lowest success, then slowest. Large systems show the top few.
-  const order = entries
-    .map((e, i) => ({ e, i }))
-    .sort((a, b) => a.e.success - b.e.success || b.e.latencyMs - a.e.latencyMs);
-  const shown = showAll ? order : order.slice(0, ENTRY_LIMIT);
+  const [kind, setKind] = useState<EntryKind | null>(null);
+  if (!all.length && !edited) return null;
+
+  const counts = new Map<EntryKind, number>();
+  for (const e of all) counts.set(e.kind ?? 'http', (counts.get(e.kind ?? 'http') ?? 0) + 1);
+  const index = new Map(metrics.map((m, i) => [m.target, i]));
+  // Running ones worst first (lowest success, then slowest), switched-off ones last.
+  const rows = all
+    .filter((e) => !kind || (e.kind ?? 'http') === kind)
+    .map((e) => ({ e, i: index.get(e.target) }))
+    .sort((a, b) => {
+      const ma = a.i === undefined ? undefined : metrics[a.i];
+      const mb = b.i === undefined ? undefined : metrics[b.i];
+      if (!ma || !mb) return ma ? -1 : mb ? 1 : 0;
+      return ma.success - mb.success || mb.latencyMs - ma.latencyMs;
+    });
+  const shown = showAll ? rows : rows.slice(0, ENTRY_LIMIT);
+
   return (
     <section>
       <h3>
-        Entrypoints {entries.length > ENTRY_LIMIT && <span className="muted small">worst first</span>}
+        Entrypoints {rows.length > ENTRY_LIMIT && <span className="muted small">worst first</span>}
       </h3>
+      {counts.size > 1 && (
+        <div className="entry-kinds">
+          <button className={`chip ${kind === null ? 'on' : ''}`} onClick={() => setKind(null)}>
+            All {all.length}
+          </button>
+          {[...counts].map(([k, n]) => (
+            <button key={k} className={`chip ${kind === k ? 'on' : ''}`} onClick={() => setKind(kind === k ? null : k)} title={ENTRY_KINDS.find((x) => x.id === k)?.hint}>
+              {kindLabel(k)} {n}
+            </button>
+          ))}
+        </div>
+      )}
       {shown.map(({ e, i }) => {
-        const lat = history.map((h) => h.entries[i]?.latencyMs ?? 0);
-        const ok = history.map((h) => h.entries[i]?.success ?? 1);
-        const color = e.success < 0.9 ? statusColor('bad') : e.success < 0.995 ? statusColor('warn') : statusColor('ok');
+        const m = i === undefined ? undefined : metrics[i];
+        const tags = (
+          <div className="tags">
+            <span className="tag">{kindLabel(e.kind)}</span>
+            {patternLabel(e) && <span className="tag">{patternLabel(e)}</span>}
+            {e.disabled && <span className="tag warn">off</span>}
+          </div>
+        );
+        if (!m) {
+          return (
+            <div className="entry off" key={e.target}>
+              <div className="entry-head">
+                <button className="link entry-name" onClick={() => select({ type: 'node', id: e.target })}>{e.name}</button>
+              </div>
+              {tags}
+            </div>
+          );
+        }
+        const lat = history.map((h) => h.entries[i!]?.latencyMs ?? 0);
+        const ok = history.map((h) => h.entries[i!]?.success ?? 1);
+        const color = m.success < 0.9 ? statusColor('bad') : m.success < 0.995 ? statusColor('warn') : statusColor('ok');
         return (
           <div className="entry" key={e.target}>
             <div className="entry-head">
-              <b>{e.name}</b>
-              <span className="muted small">{fmtRps(e.rps)} rps</span>
+              <button className="link entry-name" onClick={() => select({ type: 'node', id: e.target })} title="Select it to change its traffic">
+                {e.name}
+              </button>
+              <span className="muted small">{e.pattern === 'interval' ? rateText(e.rps) : `${fmtRps(m.rps)} rps`}</span>
             </div>
+            {tags}
             <div className="entry-stats">
               <div>
                 <span className="muted small">latency</span>
-                <span className="big">{fmtMs(e.latencyMs)}</span>
+                <span className="big">{fmtMs(m.latencyMs)}</span>
                 <Sparkline values={lat} color={tokens().accent} />
               </div>
               <div>
                 <span className="muted small">success</span>
-                <span className="big" style={{ color }}>{fmtPct(e.success)}</span>
+                <span className="big" style={{ color }}>{fmtPct(m.success)}</span>
                 <Sparkline values={ok} max={1} color={color} />
               </div>
             </div>
           </div>
         );
       })}
-      {entries.length > ENTRY_LIMIT && (
+      {rows.length > ENTRY_LIMIT && (
         <button className="btn small-btn" onClick={() => setShowAll(!showAll)}>
-          {showAll ? 'Show fewer' : `Show all ${entries.length}`}
+          {showAll ? 'Show fewer' : `Show all ${rows.length}`}
         </button>
       )}
+      <p className="muted small">
+        Select any function and press <b>Make this an entrypoint</b> to add one; select an entrypoint to change its traffic.
+        {edited && (
+          <>
+            {' '}
+            <button className="link small" onClick={resetEntries}>Reset to scanned</button>
+          </>
+        )}
+      </p>
     </section>
+  );
+}
+
+/** "12 rps", or for slow rates "1 every 5 min". */
+function rateText(v: number): string {
+  if (v >= 0.1) return `${fmtRps(v)} rps`;
+  const sec = 1 / Math.max(v, 1e-9);
+  const every = sec >= 3600 ? `${+(sec / 3600).toFixed(1)} h` : sec >= 60 ? `${+(sec / 60).toFixed(1)} min` : `${Math.round(sec)} s`;
+  return `1 every ${every}`;
+}
+
+/** A node's traffic as an entrypoint: kind, rate, and how it arrives over time. */
+function EntryEditor({ id }: { id: string }) {
+  const ep = useApp((s) => s.graph.entrypoints.find((e) => e.target === id));
+  const scanned = useApp((s) => s.sourceGraph.entrypoints.some((e) => e.target === id));
+  const edit = useApp((s) => s.entryEdits[id]);
+  const setEntry = useApp((s) => s.setEntry);
+  const addEntry = useApp((s) => s.addEntry);
+
+  if (!ep) {
+    return (
+      <div className="entry-editor">
+        <button className="btn small-btn" onClick={() => addEntry(id)} title="Send traffic straight to this, as if users, a schedule or another system started it">
+          <Icon name="play" size={13} /> Make this an entrypoint
+        </button>
+      </div>
+    );
+  }
+  const set = (patch: Partial<Entrypoint>) => setEntry(id, patch);
+  const pattern = ep.pattern ?? 'steady';
+  return (
+    <div className="entry-editor">
+      <h4>Entrypoint</h4>
+      {ep.reason && <p className="muted small">Found by the scanner: {ep.reason}.</p>}
+      <Toggle label="Sends traffic" checked={!ep.disabled} onChange={(v) => set({ disabled: !v || undefined })} />
+      <label className="field">
+        <span>Kind</span>
+        <select value={ep.kind ?? 'http'} onChange={(e) => set({ kind: e.target.value as EntryKind })}>
+          {ENTRY_KINDS.map((k) => (
+            <option key={k.id} value={k.id} title={k.hint}>{k.label}</option>
+          ))}
+        </select>
+      </label>
+      <Slider
+        label="Average rate"
+        value={ep.rps}
+        min={0.001}
+        max={2000}
+        log
+        format={rateText}
+        modified={edit?.rps !== undefined}
+        onChange={(v) => set({ rps: v })}
+      />
+      <label className="field">
+        <span>Arrives</span>
+        <select value={pattern} onChange={(e) => set({ pattern: e.target.value as TrafficPattern })}>
+          {PATTERNS.map((p) => (
+            <option key={p.id} value={p.id} title={p.hint}>{p.label}</option>
+          ))}
+        </select>
+      </label>
+      <p className="muted small">{PATTERNS.find((p) => p.id === pattern)?.hint}</p>
+      {pattern !== 'steady' && (
+        <Slider
+          label={pattern === 'interval' ? 'Runs every' : pattern === 'wave' ? 'Length of a "day"' : 'A burst every'}
+          value={ep.periodSec ?? 60}
+          min={2}
+          max={86400}
+          log
+          format={(v) => (v >= 3600 ? `${(v / 3600).toFixed(1)} h` : v >= 60 ? `${(v / 60).toFixed(1)} min` : `${Math.round(v)} s`)}
+          modified={edit?.periodSec !== undefined}
+          onChange={(v) => set({ periodSec: Math.round(v) })}
+        />
+      )}
+      {(pattern === 'wave' || pattern === 'bursts') && (
+        <Slider
+          label={pattern === 'wave' ? 'Busiest vs quietest' : 'Burst size'}
+          value={ep.peak ?? 3}
+          min={1}
+          max={50}
+          log
+          format={(v) => `×${v.toFixed(1)}`}
+          modified={edit?.peak !== undefined}
+          onChange={(v) => set({ peak: v })}
+        />
+      )}
+      {pattern === 'interval' && (
+        <p className="muted small">{fmtRps(ep.rps * (ep.periodSec ?? 60))} requests arrive at once on each run.</p>
+      )}
+      <div className="row">
+        {!scanned && (
+          <button className="btn small-btn" onClick={() => setEntry(id, null)}>Remove entrypoint</button>
+        )}
+        {scanned && edit && (
+          <button className="btn small-btn" onClick={() => setEntry(id, null)}>Back to what the scanner found</button>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -323,6 +496,7 @@ function NodeSection({ id }: { id: string }) {
           <Icon name="target" size={14} /> {focused ? 'Unfocus' : 'Focus here'}
         </button>
       </div>
+      {!isGroup && id !== CLIENT_ID && node.kind !== 'model' && <EntryEditor id={id} />}
 
       {node.cost && (
         <div className="kv">

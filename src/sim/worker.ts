@@ -25,6 +25,9 @@ ctx.onmessage = (ev: MessageEvent<SimCommand>) => {
     case 'overrides':
       sim?.setOverrides(m.nodes, m.edges);
       break;
+    case 'entries':
+      sim?.setEntries(m.entries);
+      break;
     case 'reset':
       sim?.reset();
       break;

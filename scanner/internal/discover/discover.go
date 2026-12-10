@@ -46,6 +46,8 @@ var skipDirs = map[string]bool{
 	"site-packages": true, ".tox": true, ".mypy_cache": true, ".pytest_cache": true, "Pods": true,
 }
 
+var flutterPlatforms = map[string]bool{"android": true, "ios": true, "linux": true, "macos": true, "windows": true, "web": true}
+
 var testDirs = map[string]bool{"test": true, "tests": true, "__tests__": true, "spec": true, "testdata": true, "e2e": true, "fixtures": true}
 
 var manifests = []string{
@@ -86,6 +88,12 @@ func Scan(root string, opt Options) ([]*Service, string, error) {
 			name := d.Name()
 			if p != root && (skipDirs[name] || strings.HasPrefix(name, ".") || (!opt.IncludeTests && testDirs[strings.ToLower(name)])) {
 				return filepath.SkipDir
+			}
+			// A Flutter app's platform folders hold generated runner code, not the app.
+			if flutterPlatforms[name] {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(p), "pubspec.yaml")); err == nil {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}

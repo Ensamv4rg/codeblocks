@@ -98,10 +98,26 @@ export interface GraphEdge {
   note?: string;
 }
 
+export type EntryKind = 'http' | 'ui' | 'schedule' | 'queue' | 'realtime' | 'rpc' | 'background' | 'cli' | 'custom';
+export type TrafficPattern = 'steady' | 'wave' | 'bursts' | 'interval';
+
 export interface Entrypoint {
   name: string;
   target: string;
+  /** Average requests per second. */
   rps: number;
+  /** What starts it (default http). */
+  kind?: EntryKind;
+  /** Why the scanner picked it. */
+  reason?: string;
+  /** How traffic arrives over time (default steady). */
+  pattern?: TrafficPattern;
+  /** Seconds per cycle: the wave's "day", the time between bursts or between runs. */
+  periodSec?: number;
+  /** Wave and bursts: the peak as a multiple of the quiet rate. */
+  peak?: number;
+  /** Switched off by the user: no traffic. */
+  disabled?: boolean;
 }
 
 export interface NodeOverride {

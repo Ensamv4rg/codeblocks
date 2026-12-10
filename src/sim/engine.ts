@@ -14,8 +14,9 @@
 
 import { normalizeEdges, type NEdge } from '../model/graph';
 import { opsFor } from '../model/complexity';
+import { rateAt } from '../model/entries';
 import type {
-  BreakerState, CodeGraph, EdgeMetrics, EdgeOverride, GraphEdge, GraphNode, SimEvent, IoClass, NodeKind, NodeMetrics,
+  BreakerState, CodeGraph, Entrypoint, EdgeMetrics, EdgeOverride, GraphEdge, GraphNode, SimEvent, IoClass, NodeKind, NodeMetrics,
   NodeOverride, SimParams, Snapshot,
 } from '../model/types';
 
@@ -128,7 +129,8 @@ export class Simulator {
   private edges: NEdge[];
   private out = new Map<string, NEdge[]>();
   private ancestors = new Map<string, string[]>();
-  private entryRps = new Map<string, number>();
+  private entries: Entrypoint[] = [];
+  private entryAvg = new Map<string, number>(); // average rate per target, for caps
   private nodes: Record<string, NodeMetrics> = {};
   private edgeM: Record<string, EdgeMetrics> = {};
   private t = 0;
@@ -149,7 +151,7 @@ export class Simulator {
   nodeOv: Record<string, NodeOverride> = {};
   edgeOv: Record<string, EdgeOverride> = {};
 
-  constructor(private graph: CodeGraph, params: SimParams) {
+  constructor(graph: CodeGraph, params: SimParams) {
     this.params = { ...params };
     const parents = new Set(graph.nodes.map((n) => n.parent).filter(Boolean) as string[]);
     this.leaves = graph.nodes.filter((n) => !parents.has(n.id));
@@ -172,9 +174,7 @@ export class Simulator {
       }
       this.ancestors.set(n.id, chain);
     }
-    for (const ep of graph.entrypoints) {
-      this.entryRps.set(ep.target, (this.entryRps.get(ep.target) ?? 0) + ep.rps);
-    }
+    this.setEntries(graph.entrypoints);
     for (const n of graph.nodes) {
       this.names.set(n.id, n.name);
       if (n.steps?.length) {
@@ -202,6 +202,13 @@ export class Simulator {
     this.breakers.clear();
     // Whatever is down now has been down since the start.
     for (const [id, ov] of Object.entries(this.nodeOv)) if (ov.killed) this.startOutage(id);
+  }
+
+  /** Replaces the entrypoints (the user added, removed or edited one). */
+  setEntries(entries: Entrypoint[]) {
+    this.entries = entries.filter((ep) => !ep.disabled && ep.rps > 0);
+    this.entryAvg.clear();
+    for (const ep of this.entries) this.entryAvg.set(ep.target, (this.entryAvg.get(ep.target) ?? 0) + ep.rps);
   }
 
   /** Applies new overrides, noticing which nodes were taken down or brought back. */
@@ -407,7 +414,8 @@ export class Simulator {
 
     // 1. arrivals
     const arr: Record<string, number> = {};
-    for (const n of this.leaves) arr[n.id] = (this.entryRps.get(n.id) ?? 0) * params.rpsMultiplier;
+    for (const n of this.leaves) arr[n.id] = 0;
+    for (const ep of this.entries) arr[ep.target] = (arr[ep.target] ?? 0) + rateAt(ep, this.t) * params.rpsMultiplier;
     for (const e of this.edges) {
       if (!this.active(e)) continue;
       const calls = callsPer(e, params.n);
@@ -633,8 +641,8 @@ export class Simulator {
   /** Failed requests at an entrypoint: some come back a few seconds later, and can fail again. */
   private queueUserRetries(id: string, lambda: number, err: number, dt: number) {
     const share = this.params.userRetry;
-    if (share <= 0 || !this.entryRps.has(id) || err <= 0.001) return;
-    const cap = Math.max(this.lifeOf(id).baseline, this.entryRps.get(id)! * this.params.rpsMultiplier) * 60;
+    if (share <= 0 || !this.entryAvg.has(id) || err <= 0.001) return;
+    const cap = Math.max(this.lifeOf(id).baseline, this.entryAvg.get(id)! * this.params.rpsMultiplier) * 60;
     this.userRetries.set(id, Math.min(cap, (this.userRetries.get(id) ?? 0) + lambda * err * share * dt));
   }
 
@@ -653,12 +661,12 @@ export class Simulator {
       t: this.t,
       nodes: this.nodes,
       edges: this.edgeM,
-      entries: this.graph.entrypoints.map((ep) => {
+      entries: this.entries.map((ep) => {
         const m = this.nodes[ep.target];
         return {
           name: ep.name,
           target: ep.target,
-          rps: ep.rps * this.params.rpsMultiplier,
+          rps: rateAt(ep, this.t) * this.params.rpsMultiplier,
           latencyMs: m?.latencyMs ?? 0,
           success: 1 - (m?.err ?? 0),
         };

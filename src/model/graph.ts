@@ -18,7 +18,7 @@ export function normalizeEdges(edges: GraphEdge[]): NEdge[] {
 
 /** Synthetic edges from the "Clients" node to each entrypoint. */
 export function entryEdges(graph: CodeGraph): NEdge[] {
-  return graph.entrypoints.map((ep) => ({
+  return graph.entrypoints.filter((ep) => !ep.disabled).map((ep) => ({
     id: `entry:${ep.target}`,
     from: CLIENT_ID,
     to: ep.target,

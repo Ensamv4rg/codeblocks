@@ -1,0 +1,2 @@
+<project><modelVersion>4.0.0</modelVersion><groupId>shop</groupId><artifactId>billing</artifactId><version>1</version>
+<dependencies><dependency><groupId>org.springframework.kafka</groupId><artifactId>spring-kafka</artifactId></dependency></dependencies></project>

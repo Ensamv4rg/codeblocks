@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -566,6 +567,63 @@ func TestEnclosingCondition(t *testing.T) {
 		test := testBranch(cond, inElse)
 		if on != c.on || test != c.test || (on && !test) != c.prod {
 			t.Errorf("%s: conditional=%v test=%v (cond %q, else %v)", c.src, on, test, cond, inElse)
+		}
+	}
+}
+
+func TestEntrypointKinds(t *testing.T) {
+	g := scan(t, "../../testdata/entries")
+	type want struct {
+		kind   string
+		period float64
+	}
+	expect := map[string]want{
+		"Billing.sendReminders (billing)":     {"schedule", 300},
+		"CleanupJob.Run (worker)":             {"schedule", 3600},
+		"sync_prices (tools)":                 {"schedule", 600},
+		"ChatHub.Send (worker)":               {"realtime", 0},
+		"Poller.ExecuteAsync (worker)":        {"background", 0},
+		"Messages on payments":                {"queue", 0},
+		"LoginPage.SignIn (mobile)":           {"ui", 0},
+		"LoginPage.OnRefreshClicked (mobile)": {"ui", 0},
+		"LoginPage.OnAppearing (mobile)":      {"ui", 0},
+		"HomeScreen (web)":                    {"ui", 0},
+		"main (tools)":                        {"cli", 0},
+	}
+	got := map[string]graph.Entrypoint{}
+	for _, e := range g.Entrypoints {
+		got[e.Name] = e
+		if e.Reason == "" {
+			t.Errorf("%s: every entrypoint says why it was picked", e.Name)
+		}
+	}
+	for name, w := range expect {
+		e, ok := got[name]
+		if !ok {
+			t.Errorf("missing entrypoint %s", name)
+			continue
+		}
+		if e.Kind != w.kind {
+			t.Errorf("%s: kind %q, want %q", name, e.Kind, w.kind)
+		}
+		if w.period > 0 && (e.Pattern != "interval" || e.PeriodSec != w.period || math.Abs(e.Rps-1/w.period) > 1e-9) {
+			t.Errorf("%s: want a batch every %vs, got %s every %vs at %v rps", name, w.period, e.Pattern, e.PeriodSec, e.Rps)
+		}
+	}
+	if _, ok := got["ChatHub.Room (worker)"]; ok {
+		t.Errorf("a static hub method can't be called by clients")
+	}
+	for _, name := range []string{"LoginPage.OnToggleClicked (mobile)", "Badge (web)"} {
+		if _, ok := got[name]; ok {
+			t.Errorf("%s leads to no I/O: not traffic", name)
+		}
+	}
+}
+
+func TestPeriodOfCron(t *testing.T) {
+	for expr, want := range map[string]float64{"*/5 * * * *": 300, "* * * * *": 60, "0 * * * *": 3600, "0 3 * * *": 86400, "*/30 * * * * *": 30} {
+		if got := periodOfCron(expr); got != want {
+			t.Errorf("%q: %v, want %v", expr, got, want)
 		}
 	}
 }

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../state/store';
 import { validateGraph } from '../model/graph';
-import sample from '../samples/shop.graph.json';
 import { GuidePage } from './GuidePage';
 import { ImportDialog } from './ImportDialog';
 import { AppearanceMenu } from './AppearanceMenu';
@@ -65,11 +64,13 @@ export function TopBar({ mode }: { mode: Mode }) {
     }
   };
 
+  // The map in use, with the user's entrypoint changes, so they travel with the file.
   const download = () => {
-    const blob = new Blob([JSON.stringify(sample, null, 2)], { type: 'application/json' });
+    const g = useApp.getState().graph;
+    const blob = new Blob([JSON.stringify(g, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'example.graph.json';
+    a.download = `${(g.name || 'codeblocks').replace(/[^\w.-]+/g, '-')}.graph.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
@@ -121,7 +122,7 @@ export function TopBar({ mode }: { mode: Mode }) {
       <button className="btn" onClick={() => fileRef.current?.click()} title="Open a graph.json file">
         <Icon name="upload" /> Open
       </button>
-      <button className="btn icon-btn" onClick={download} title="Download the example graph.json to see the format">
+      <button className="btn icon-btn" onClick={download} title="Download this map as graph.json (with your entrypoint changes)">
         <Icon name="download" />
       </button>
       <button className="btn" onClick={() => setGuide(true)} title="How to use codeblocks">

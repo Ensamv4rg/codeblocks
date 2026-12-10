@@ -3,8 +3,9 @@ import { DEFAULT_PARAMS } from '../sim/engine';
 import type { SimCommand } from '../sim/protocol';
 import { rollup, Tree, visibleEdges, type FocusScope, type ViewEdge, type ViewNode, type VisEdge } from '../model/tree';
 import { computeImpact, type Impact } from '../model/impact';
+import { effectiveEntries, loadEdits, saveEdits, type EntryEdits } from '../model/entries';
 import type {
-  CodeGraph, EdgeOverride, NodeOverride, Scenario, SimParams, Snapshot,
+  CodeGraph, EdgeOverride, Entrypoint, NodeOverride, Scenario, SimParams, Snapshot,
 } from '../model/types';
 import type { EffectsSetting, ModeSetting, ThemeId } from '../theme/themes';
 
@@ -34,7 +35,12 @@ export interface HistoryPoint {
 }
 
 interface AppState {
+  /** The graph in use: as loaded, with the user's entrypoint changes applied. */
   graph: CodeGraph;
+  /** The graph as loaded. */
+  sourceGraph: CodeGraph;
+  /** The user's changes to the entrypoints, saved per graph in the browser. */
+  entryEdits: EntryEdits;
   tree: Tree;
   /** DEFAULT_PARAMS with the graph's own defaults applied. */
   baseParams: SimParams;
@@ -81,6 +87,11 @@ interface AppState {
   setEdgeOverride(id: string, ov: Partial<EdgeOverride>): void;
   /** Several edge overrides in one update (switching an implementation everywhere). */
   setEdgeOverrides(changes: Record<string, Partial<EdgeOverride>>): void;
+  /** Changes an entrypoint (null removes one the user added, or resets a scanned one). */
+  setEntry(target: string, patch: (Partial<Entrypoint> & { added?: boolean }) | null): void;
+  /** Makes a node an entrypoint. */
+  addEntry(target: string): void;
+  resetEntries(): void;
   applyScenario(s: Scenario | null): void;
   resetSim(): void;
   setRunning(v: boolean): void;
@@ -126,6 +137,20 @@ export const useApp = create<AppState>((set, get) => {
     return { visEdges, visEdgeById, viewNodes: view.nodes, viewEdges: view.edges, viewAllowed: allowed };
   };
 
+  // Entrypoints are links from the Clients node, so a change rebuilds the tree;
+  // what's expanded, focused and selected stays as it is.
+  const applyEntries = (edits: EntryEdits) => {
+    const { sourceGraph, focus, focusScope } = get();
+    const ids = new Set(sourceGraph.nodes.map((n) => n.id));
+    const entrypoints = effectiveEntries(sourceGraph.entrypoints, edits, (id) => ids.has(id));
+    const graph = { ...sourceGraph, entrypoints };
+    const tree = new Tree(graph);
+    saveEdits(sourceGraph.name, edits);
+    set({ graph, tree, entryEdits: edits, history: [] });
+    send({ type: 'entries', entries: entrypoints });
+    get().setFocus(focus, focusScope);
+  };
+
   const pushOverrides = () => {
     const { nodeOverrides, edgeOverrides } = get();
     send({ type: 'overrides', nodes: nodeOverrides, edges: edgeOverrides });
@@ -133,6 +158,8 @@ export const useApp = create<AppState>((set, get) => {
 
   return {
     graph: null as unknown as CodeGraph,
+    sourceGraph: null as unknown as CodeGraph,
+    entryEdits: {},
     tree: null as unknown as Tree,
     baseParams: DEFAULT_PARAMS,
     expanded: new Set(),
@@ -158,12 +185,15 @@ export const useApp = create<AppState>((set, get) => {
     viewNodes: {},
     viewEdges: {},
 
-    loadGraph(graph) {
+    loadGraph(source) {
+      const entryEdits = loadEdits(source.name);
+      const ids = new Set(source.nodes.map((n) => n.id));
+      const graph = { ...source, entrypoints: effectiveEntries(source.entrypoints, entryEdits, (id) => ids.has(id)) };
       const tree = new Tree(graph);
       const expanded = tree.expandedForLevel(1);
       const baseParams = { ...DEFAULT_PARAMS, ...(graph.defaults ?? {}) };
       set({
-        graph, tree, expanded, selection: null, params: baseParams, baseParams, focus: [], allowed: null, impact: null,
+        graph, sourceGraph: source, entryEdits, tree, expanded, selection: null, params: baseParams, baseParams, focus: [], allowed: null, impact: null,
         nodeOverrides: {}, edgeOverrides: {}, snapshot: null, history: [], activeScenario: null,
         ...derive(tree, expanded, null, null, get().showModels, null),
       });
@@ -277,6 +307,26 @@ export const useApp = create<AppState>((set, get) => {
       }
       set({ edgeOverrides, activeScenario: null });
       pushOverrides();
+    },
+
+    setEntry(target, patch) {
+      const edits = { ...get().entryEdits };
+      if (patch === null) delete edits[target];
+      else edits[target] = clean({ ...edits[target], ...patch });
+      applyEntries(edits);
+    },
+
+    addEntry(target) {
+      const node = get().tree.byId.get(target);
+      if (!node) return;
+      const p = node.parent ? get().tree.byId.get(node.parent) : undefined;
+      const name = node.kind === 'function' && p && p.kind !== 'service' ? `${p.name}.${node.name}` : node.name;
+      const existing = get().sourceGraph.entrypoints.some((e) => e.target === target);
+      get().setEntry(target, existing ? { disabled: false } : { added: true, name, kind: 'custom', rps: 1, pattern: 'steady' });
+    },
+
+    resetEntries() {
+      applyEntries({});
     },
 
     applyScenario(s) {

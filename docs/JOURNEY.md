@@ -145,11 +145,34 @@ The implementations list showed a controller and a service as two options for th
 
 ## 13. Documentation
 
+*Commit `ea6e771`*
+
 The README became a short introduction. This folder now holds the setup instructions, the user guide (also shown on the site under **Guide**), the architecture, how the scanner works, and this history.
+
+## 14. Entrypoints beyond HTTP
+
+Traffic only started at HTTP routes, at client functions that called another service's API in the same repository, and at `main`. A mobile app talking to a backend elsewhere, a scheduled job, a background service or a SignalR hub produced no traffic at all.
+
+**Can the scanner tell what's an entrypoint?** "Nothing calls this function" isn't enough on its own: dead code and functions reached by reflection look the same. But frameworks require markers, and those are reliable: `@Scheduled(fixedRate = 300000)`, `RecurringJob.AddOrUpdate`, `: BackgroundService`, `: Hub`, `[RelayCommand]`, an `EventArgs` handler, `OnAppearing`, a React Native screen with `useEffect`, `if __name__ == "__main__"`.
+
+**Detection.** The scanner now finds eight kinds this way, each with the reason it was picked. A schedule's period is read from its cron or interval. Rules keep noise out:
+- UI handlers only count if they lead to I/O.
+- Constructors only count for screens.
+- Hub methods must be public instance methods.
+- `main` doesn't count in servers.
+
+**Traffic patterns.** Real traffic isn't flat. Each entrypoint now has a pattern: steady, a daily wave, bursts, or a batch every period for jobs. Every pattern keeps the same average rate, so changing the shape doesn't change the volume.
+
+**Users decide.** Anything can be made an entrypoint, and any entrypoint can be switched off or have its kind, rate and pattern changed. This covers what no scanner can know: a webhook called by a third party, a job started by another system, an app in a language that isn't parsed. Changes are saved per graph in the browser, and downloading the map includes them.
+
+Two findings on real projects:
+- A Flutter app scanned as empty, because Dart isn't parsed. Its generated platform folders, which had produced a meaningless `main`, are now skipped.
+- A backend's Hangfire jobs are enqueued from requests rather than scheduled, so they rightly aren't entrypoints.
 
 ## What's next
 
-- **More languages** (Go, Kotlin, Rust) and service URLs from Kubernetes manifests.
+- **More languages**: Dart (Flutter), Kotlin, Swift, Go, Rust. Also service URLs from Kubernetes manifests.
+- **Background jobs as asynchronous links**: work enqueued with Hangfire, Celery or BullMQ should run off the request, not inside it.
 - **Saving experiments**, including implementation choices, and comparing two runs side by side.
 - **A WebGL renderer** for very large graphs.
 - **An optional AI pass**, only for what the rules can't settle: `?` costs, unknown wrappers, naming.

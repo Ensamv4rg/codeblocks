@@ -71,7 +71,7 @@ The simulation runs all the time. **Pause** stops it and **Restart** starts it o
 
 Changed values are marked, and **Clear all changes** undoes them. **Experiments** lists ready-made scenarios from the graph file, such as a database outage or a traffic spike.
 
-**Entrypoints** lists every way requests come in (HTTP routes, client actions, queue consumers), worst first, with latency and success rate over time. **Events** reports what happened and when.
+**Entrypoints** lists every way traffic comes in, worst first, with latency and success rate over time (see [Where traffic comes from](#where-traffic-comes-from)). **Events** reports what happened and when.
 
 ## Outages, restarts and lasting damage
 
@@ -104,6 +104,39 @@ The scanner picks the default from the dependency-injection setup: `AddScoped<IP
 To switch a single call only, select its link and use the switches in its panel, or **Use only this one**.
 
 Your choices last until you reload the page.
+
+## Where traffic comes from
+
+Traffic starts at **entrypoints**. The scanner finds them from the markers frameworks use, and each has a kind:
+
+| Kind | Examples |
+|---|---|
+| HTTP route | `[HttpPost]`, `@GetMapping`, `app.get('/x')` |
+| User action | a tap, click or screen opening in a mobile, desktop or web app: `[RelayCommand]`, `OnAppearing`, a button's click handler, a React Native screen with `useEffect` |
+| Scheduled job | `@Scheduled`, Hangfire recurring jobs, cron, `setInterval` |
+| Incoming messages | a queue consumer whose messages come from outside the code |
+| Real-time | SignalR hub methods, Socket.IO events |
+| RPC / GraphQL | gRPC services, GraphQL resolvers |
+| Background service | a loop that runs for as long as the process does |
+| Command line | a script's `main`, CLI commands |
+
+The **Entrypoints** list shows each one with its kind and how its traffic arrives. Use the chips at the top to show one kind. Entrypoints you switched off are faded at the end.
+
+**Change an entrypoint.** Select it, by clicking its name in the list or its card on the map. Its panel shows why the scanner picked it, and lets you change:
+- **Sends traffic:** switch it off or on.
+- **Kind:** what starts it.
+- **Average rate:** requests per second on average.
+- **Arrives:** how the traffic is spread over time:
+  - **Steady:** the same rate all the time.
+  - **Daily wave:** quiet, then busy, then quiet again. A day is squeezed into the period you set, so you can watch a peak hour without waiting a day. **Busiest vs quietest** sets how much bigger the peak is.
+  - **Bursts:** short spikes once per period, for flash sales or retry storms from clients.
+  - **Every period:** a batch at once, then nothing until the next run. This is how scheduled jobs arrive: a nightly import or a report every 5 minutes.
+
+Every pattern keeps the average rate you set, so switching patterns changes the shape of the traffic, not its volume.
+
+**Add an entrypoint.** Select any function, with the search box or on the map, and press **Make this an entrypoint**. Use this for whatever the scanner can't know: a function called by a third-party webhook, a job started by another system, or a screen in a language the scanner doesn't read.
+
+**Your changes are remembered** for that graph in this browser. **Reset to scanned** undoes them all. The download button in the top bar saves the map as graph.json, with your entrypoints included, so you can share it or open it elsewhere.
 
 ## Steps inside a function
 
@@ -165,5 +198,6 @@ The map comes from reading the code, not from running it. What it can't see:
 - **Calls hidden behind reflection, dynamic imports or runtime configuration** can be missing.
 - **URLs built at runtime** from values that aren't in the code become a service named after the variable they come from, or "External HTTP".
 - **A single *n*** stands for every input size in the system.
+- **Languages:** the scanner reads Python, Java, C#, C++, JavaScript and TypeScript. Apps in other languages, such as Flutter (Dart), Kotlin or Swift, can't be scanned yet. Their backends can, and you can add their entrypoints by hand.
 
 If a number looks wrong, change it in the panel: latency, concurrency, timeouts, retries and fallbacks can all be overridden.

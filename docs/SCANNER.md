@@ -28,7 +28,7 @@ IR per file: classes, functions, calls, loops, values, imports
    │     i. remove cycles, finish links             build.go     finishEdges
    │     j. step dependencies                       deps.go
    │     k. data models and their references        models.go
-   │     l. entrypoints and scenarios               build.go
+   │     l. entrypoints and scenarios               entries.go, build.go
    ▼
 graph.json  (internal/graph)
 ```
@@ -296,12 +296,39 @@ Models get their fields in order (`fieldsOf`). `modelRefs` then records which fu
 
 It also records which models **contain** others. An untyped lambda parameter (`t => t.User`) is attributed to a model when only one of the models the function works with has that field.
 
-### l. Entrypoints and scenarios: `build.go`, `entrypoints`, `scenarios`
+### l. Entrypoints: `entries.go`, `entrypoints`
 
-Entrypoints are where traffic starts:
-- **HTTP routes** that nothing in the repository calls get `-rps` requests per second.
-- **Client-app actions:** in an app that calls another service's API (a MAUI, React or CLI client in the same repository), each function that nothing calls but that leads to an API call gets `-client-rps`. These are typically page loads and button handlers.
-- **Queue consumers** get a worker pool.
+Entrypoints are where traffic starts. "Nothing calls this function" alone would also catch dead code and functions reached through reflection, so entrypoints are found by the **markers frameworks require**. Each one gets a **kind**, the **reason** it was picked, and a starting rate and traffic pattern.
+
+| Kind | Found from | Starting traffic |
+|---|---|---|
+| `http` | routes (see step c) that no other service in the repository calls | `-rps`, steady |
+| `rpc` | GraphQL resolvers (`@Query`, `@Mutation`, `@QueryMapping`…), gRPC service classes (`…ImplBase`, `…Servicer`, `…Base` with Grpc) | `-rps`, steady |
+| `realtime` | public instance methods of a SignalR `Hub`; Socket.IO `socket.on('event', handler)` | 2 × `-client-rps` |
+| `schedule` | Spring `@Scheduled(fixedRate/cron)`, Hangfire `RecurringJob.AddOrUpdate`, Quartz `IJob`, node-cron and `CronJob`, `setInterval`, Python `schedule.every(…).do`, APScheduler, Azure timer triggers | one run per period (`interval`), the period read from the cron or interval |
+| `queue` | a consumer whose topic nothing in the repository publishes to | 1 message/s |
+| `background` | `BackgroundService.ExecuteAsync`, `IHostedService.StartAsync` | 1 tick/s |
+| `ui` | mobile, desktop and web clients: `[RelayCommand]`, handlers with an `…EventArgs` parameter, Android `onClick(View)`, lifecycle methods (`OnAppearing`, `OnNavigatedTo`, `OnInitializedAsync`, `ngOnInit`, `componentDidMount`, `onCreate`…), React and React Native screen components with handlers or data hooks (`useEffect`, `useQuery`…), and functions nothing calls that lead to another service's API | `-client-rps` |
+| `cli` | `if __name__ == "__main__"`, click/typer commands, commander `.action()`, and `main` in programs with no routes | `-client-rps` ÷ 10 |
+
+Rules that keep noise out:
+- **UI entries only count when they lead to I/O** (a database, cache, queue or external call). A button that only changes what's on screen isn't traffic.
+- **Constructors** only count as "the screen opens" for pages, windows and view models, not for services created by dependency injection.
+- **Hub and RPC methods** must be public instance methods (`clientCallable` reads the declaration), so helpers aren't counted.
+- **`main`** in a server only starts it, so it only counts in programs without routes.
+- **When one function matches several kinds**, the first in the table wins.
+
+| Function | What it does |
+|---|---|
+| `entrypoints(routes)` | Collects candidates from every rule, keeps the strongest kind per function, filters UI entries by reachability to I/O, and writes `graph.Entrypoint`s with their rate and pattern. |
+| `fileEntries(svc, file)` | The per-file rules: decorators, parameter types, lifecycle names, base classes, and registrations found in the file text (Hangfire, cron, `setInterval`, `schedule.every`, Socket.IO, `__main__`). |
+| `periodOfCron(expr)` | How often a cron expression fires: `*/5 * * * *` is 300 s, `0 * * * *` 3600 s, a fixed time once a day; with six fields, the first is seconds. |
+| `reachability` | Whether a function leads to something (I/O, another service's API) along the links. |
+| `clientCallable` | Whether a method is public and not static, from its declaration line. |
+
+The viewer lets users change any of this: add entrypoints, switch them off, and change their kind, rate and pattern (see the [user guide](USER_GUIDE.md#where-traffic-comes-from)).
+
+### Scenarios: `build.go`, `scenarios`
 
 Request handlers get `-concurrency`. `scenarios` adds ready-made experiments: each datastore and external service *goes down* or *slows down* (800 ms per call), *Traffic ×5*, and *Large inputs* (*n* × 10).
 
@@ -324,6 +351,7 @@ The Go types of `graph.json`: `Graph`, `Node`, `Edge`, `Step`, `Ref`, `Field`, `
 | `symbols/` | services identified by the variable a URL comes from when its value is unknown |
 | `steps/` | step dependencies and parallel groups in several languages |
 | `factory/` | calls through a factory and through interfaces, DI registrations per environment, options sections, primary constructors, Cloudinary |
+| `entries/` | every kind of entrypoint: a MAUI page, a React Native screen, Spring `@Scheduled` and a Kafka listener, Hangfire, a background service, a SignalR hub, Python `schedule` and `__main__` |
 
 `internal/server` and `internal/github` have their own tests for the API, sign-in and safe tarball extraction.
 
@@ -340,4 +368,4 @@ The Go types of `graph.json`: `Graph`, `Node`, `Edge`, `Step`, `Ref`, `Field`, `
 - **URLs built from values that only exist at runtime** become a node named after their source variable, or "External HTTP · Class".
 - **Data passed through mutable object fields or callbacks** isn't followed by step dependencies.
 - **A single input size *n*** stands for every collection.
-- **Languages:** Go, Kotlin, Rust and others aren't parsed yet. Adding one means a grammar in `internal/lang` and a spec in `internal/extract/spec.go`.
+- **Languages:** Dart (Flutter), Kotlin, Swift, Go, Rust and others aren't parsed yet. A Flutter app's generated platform folders are skipped, so a Flutter project scans as empty. Adding a language means a grammar in `internal/lang` and a spec in `internal/extract/spec.go`.

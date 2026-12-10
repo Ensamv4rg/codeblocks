@@ -9,12 +9,16 @@
     {
       "name": "GET /browse (gateway)",
       "target": "gateway/src/server.GET /browse",
-      "rps": 10
+      "rps": 10,
+      "kind": "http",
+      "reason": "GET /browse route"
     },
     {
       "name": "POST /checkout (gateway)",
       "target": "gateway/src/server.handleCheckout",
-      "rps": 10
+      "rps": 10,
+      "kind": "http",
+      "reason": "POST /checkout route"
     }
   ],
   "nodes": [

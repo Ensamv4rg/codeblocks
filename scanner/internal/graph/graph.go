@@ -39,7 +39,16 @@ type Params struct {
 type Entrypoint struct {
 	Name   string  `json:"name"`
 	Target string  `json:"target"`
-	Rps    float64 `json:"rps"`
+	Rps    float64 `json:"rps"` // average requests per second
+	// What starts it: http, rpc, realtime, ui, schedule, background, queue, cli, custom.
+	Kind string `json:"kind,omitempty"`
+	// Why the scanner thinks it is an entrypoint ("@Scheduled(fixedRate = 5000)").
+	Reason string `json:"reason,omitempty"`
+	// How traffic arrives: steady (default), wave (daily cycle), bursts, or
+	// interval (a batch every PeriodSec, for scheduled jobs).
+	Pattern   string  `json:"pattern,omitempty"`
+	PeriodSec float64 `json:"periodSec,omitempty"`
+	Peak      float64 `json:"peak,omitempty"` // wave/bursts: the peak as a multiple of the rate
 }
 
 type Cost struct {

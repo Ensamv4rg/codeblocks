@@ -29,6 +29,7 @@ src/                     the viewer
     graph.ts             validation, stable edge ids, the synthetic "Clients" node for entrypoints
     tree.ts              the service > module > class > function hierarchy, focus, rollup
     complexity.ts        evaluates "O(n log n)" etc. for a given n
+    entries.ts           entrypoint kinds, traffic patterns (rateAt), the user's saved changes
     impact.ts            change-impact analysis for data models
   sim/                   the simulator
     engine.ts            the model: queueing, timeouts, retries, outages, pools, breakers
@@ -98,7 +99,7 @@ Alongside, it tracks **outages**: when a node goes down and comes back, how many
 `state/store.ts` is a single zustand store:
 - **Graph state:** the graph and its tree.
 - **View state:** expanded groups, focus terms and scope, selection, model impact, whether models are shown.
-- **Experiment state:** parameters and node and edge overrides, which are sent to the worker.
+- **Experiment state:** parameters and node and edge overrides, which are sent to the worker. Entrypoint changes are kept as edits on top of the loaded graph (`entryEdits`), saved per graph in `localStorage`. Applying them rebuilds the tree, because entrypoints are links from the Clients node.
 - **Simulation output:** the latest snapshot, its sparkline history, and the derived visible nodes and edges.
 
 Derived values (visible edges and the rollup) are recomputed in one place, `derive`, when their inputs change.
@@ -155,7 +156,12 @@ The format is defined by `src/model/types.ts` (TypeScript) and `scanner/internal
 {
   "version": 1,
   "name": "My system",
-  "entrypoints": [{ "name": "Checkout", "target": "orders.api.createOrder", "rps": 25 }],
+  "entrypoints": [
+    { "name": "Checkout", "target": "orders.api.createOrder", "rps": 25, "kind": "http" },
+    // a nightly job: one batch every 24 h, averaging rps
+    { "name": "Nightly report", "target": "reports.job.run", "rps": 0.0000116, "kind": "schedule",
+      "pattern": "interval", "periodSec": 86400, "reason": "@Scheduled(cron = \"0 0 2 * * *\")" }
+  ],
   "nodes": [
     // service > module > class > function, linked by "parent"
     { "id": "orders", "name": "Orders", "kind": "service", "language": "Java" },
@@ -189,6 +195,7 @@ The format is defined by `src/model/types.ts` (TypeScript) and `scanner/internal
 - **Node kinds:** `service`, `module`, `class`, `function`, `datastore`, `external`, `queue`, `model`. Models list their `fields` (`[{ "name", "type" }]`).
 - **Edge kinds:** `call`, `http`, `grpc`, `db`, `cache`, `queue`. Set `"sync": false` for asynchronous delivery and `"confidence": "maybe"` for calls that aren't certain.
 - **Alternatives:** edges sharing an `alt` id are implementations of one call, and only one runs. `altDefault` marks the one in use. `altWhen` names the environment it is registered for, and a leading `!` means "every environment except".
+- **Entrypoints:** `rps` is the average rate. `kind` is what starts it: `http`, `ui`, `schedule`, `queue`, `realtime`, `rpc`, `background`, `cli` or `custom`. `pattern` is how it arrives: `steady`, `wave` (a day squeezed into `periodSec`, peaking at `peak` × the quiet rate), `bursts` (spikes of `peak` × once per `periodSec`) or `interval` (a batch every `periodSec`). `disabled` switches it off. `reason` says why the scanner picked it.
 - **Steps:** a function's calls with their dependencies (`after`: the calls whose results it needs) and parallel `group`s.
 - **refs:** who reads, writes, creates, uses or contains which model. They carry no traffic.
 - **Complexity:** products of `1`, `n`, `n^k`, `log n` and `2^n`, such as `O(n log n)`, or `?`.

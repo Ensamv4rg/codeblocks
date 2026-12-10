@@ -171,6 +171,18 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .entry-head { display: flex; justify-content: space-between; margin-bottom: 4px; }
 .entry-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .entry-stats > div { display: flex; flex-direction: column; }
+.entry .tags { margin: 0 0 6px; }
+.entry.off { opacity: 0.55; }
+.entry-name { text-align: left; font-weight: 600; color: var(--text); padding: 0; font-size: 13px; }
+.entry-name:hover { color: var(--accent); }
+.entry-kinds { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.chip { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 2px 9px; font-size: 11px; cursor: pointer; }
+.chip.on { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.entry-editor { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.entry-editor h4 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.entry-editor > .btn { align-self: flex-start; }
+.entry-editor .field { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.field select { background: var(--bg-3); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font-size: 12px; }
 .big { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .spark { display: block; margin-top: 2px; }
 
