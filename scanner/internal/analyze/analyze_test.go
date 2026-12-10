@@ -627,3 +627,61 @@ func TestPeriodOfCron(t *testing.T) {
 		}
 	}
 }
+
+func TestGoRustDart(t *testing.T) {
+	g := scan(t, "../../testdata/newlangs")
+	langs := map[string]string{}
+	for _, n := range g.Nodes {
+		if n.Kind == "service" {
+			langs[n.Name] = n.Language
+		}
+	}
+	if langs["go-api"] != "Go" || langs["rust-worker"] != "Rust" || langs["app"] != "Dart" {
+		t.Fatalf("services and languages: %v", langs)
+	}
+	for _, w := range []struct{ from, to, what string }{
+		// Flutter calls the Go API: matched to its routes across services
+		{"api.orders", "Server.ListOrders", "Dio GET /orders to the Go route"},
+		{"api.placeOrder", "Server.CreateOrder", "Dio POST /orders to the Go route"},
+		// Go: an interface implemented implicitly, database/sql, env-based URLs
+		{"Server.ListOrders", "PG.All", "a call through OrderStore, implemented by PG's method set"},
+		{"Server.ListOrders", "db:postgres", "QueryRow (the driver comes from sql.Open)"},
+		{"Server.CreateOrder", "ext:cfg:payments_url", "http.NewRequest with os.Getenv"},
+		{"main.cleanup", "db:postgres", "db.Exec on a package variable"},
+		// Rust: axum, sqlx, modules, reqwest with format! and env::var
+		{"main.list_prices", "db:postgres", "sqlx::query"},
+		{"main.list_prices", "pricing.refresh", "pricing::refresh through `mod pricing;`"},
+		{"Feed.latest", "ext:cfg:feed_url", "format!(\"{}/latest\", self.base) set from env::var"},
+		// Dart: a screen calling the API client held in a field
+		{"_OrdersState._load", "api.orders", "a field typed by its constructor"},
+	} {
+		if findEdge(g, w.from, w.to) == nil {
+			t.Errorf("%s -> %s missing (%s)", w.from, w.to, w.what)
+		}
+	}
+	if e := findEdge(g, "Server.ListOrders", "db:postgres"); e != nil && e.CallsComplexity != "O(n)" {
+		t.Errorf("QueryRow inside a range loop: want O(n) calls per request, got %q", e.CallsComplexity)
+	}
+	if e := findEdge(g, "Server.ListOrders", "PG.All"); e != nil && e.Confidence == "maybe" {
+		t.Errorf("PG is the only implementation of OrderStore: the link should be certain")
+	}
+	routes := map[string]bool{}
+	for _, e := range g.Entrypoints {
+		routes[e.Name] = true
+	}
+	for _, name := range []string{"GET /health (rust-worker)", "GET /prices (rust-worker)", "cleanup (go-api)", "_OrdersState.initState (app)", "_OrdersState._order (app)"} {
+		if !routes[name] {
+			t.Errorf("missing entrypoint %s, have %v", name, routes)
+		}
+	}
+	for _, name := range []string{"main (app/lib/main.dart)", "_OrdersState.build (app)"} {
+		if routes[name] {
+			t.Errorf("%s isn't traffic (Flutter's main only starts the app; build's only handler changes local state)", name)
+		}
+	}
+	for suffix, want := range map[string]string{"store.Search": "O(log n)", "pricing.fib": "O(2^n)", "api.total": "O(n)", "pricing.refresh": "O(1)"} {
+		if c := nodeBySuffix(t, g, suffix).Cost.Complexity; c != want {
+			t.Errorf("%s: complexity %s, want %s", suffix, c, want)
+		}
+	}
+}

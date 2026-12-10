@@ -52,7 +52,7 @@ var testDirs = map[string]bool{"test": true, "tests": true, "__tests__": true, "
 
 var manifests = []string{
 	"package.json", "requirements.txt", "pyproject.toml", "setup.py", "Pipfile", "pom.xml", "build.gradle",
-	"build.gradle.kts", "CMakeLists.txt", "go.mod", "Cargo.toml", "meson.build",
+	"build.gradle.kts", "CMakeLists.txt", "go.mod", "Cargo.toml", "meson.build", "pubspec.yaml",
 }
 
 var configFiles = []string{

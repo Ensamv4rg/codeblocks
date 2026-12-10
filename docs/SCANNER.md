@@ -2,7 +2,7 @@
 
 `codeblocks-scan` turns a repository into `graph.json` without running it and without AI. It parses every source file with [tree-sitter](https://tree-sitter.github.io/), records what each function does in a small intermediate representation (IR), then analyses the whole project at once. The same code always gives the same graph, and every link can be traced back to a rule in this document.
 
-**Languages:** Python, Java, C#, C++, JavaScript and TypeScript (including TSX).
+**Languages:** Python, Java, C#, C++, JavaScript, TypeScript (including TSX), Go, Rust and Dart (Flutter).
 
 All paths below are relative to `scanner/`. Functions are named as they appear in the code, so you can search for them.
 
@@ -59,7 +59,7 @@ The entry point is `analyze.Build` in `internal/analyze/build.go`, which runs st
 
 ## 2. Extraction: `internal/extract/`
 
-The extractor walks each syntax tree once and writes what it finds into the IR. It is **one generic walker for all six languages**. The differences between languages are mostly tables of node kinds.
+The extractor walks each syntax tree once and writes what it finds into the IR. It is **one generic walker for all nine languages**. The differences between languages are mostly tables of node kinds, plus a few constructs handled in `newlangs.go` (below).
 
 ### `spec.go`: node kinds per language
 
@@ -93,6 +93,43 @@ A `spec` lists which tree-sitter node kinds play each role in a language: class,
 | `loopFactor` | The cost of one loop. Iterating a collection is O(n). A literal or constant range (`range(10)`, `i < 3`, `i < MAX`) is O(1). A counter that halves or doubles (`i /= 2`, `i <<= 1`) is O(log n). `while True` and loops until something converges are unknown (`?`), with a reason. A background loop (`while (!token.IsCancellationRequested)`, `WaitForNextTickAsync`) is labelled as such. |
 | `constantConjunct` | `i < n && i < 10` is bounded by the constant. |
 | `iterableFactor` | What a `for x in <expr>` iterates: a literal list is O(1), anything else O(n). Callbacks passed to `map`, `filter`, `forEach`, LINQ and streams count as loops too. |
+
+### `newlangs.go`: Go, Rust and Dart
+
+Most of these languages fit the generic walker through their specs (registered in `init`). `langHook` handles the rest:
+
+| Language | Construct | Handled by |
+|---|---|---|
+| Go | Structs and interfaces are `type_spec` nodes: fields, embedded types (as bases), and an interface's method names | `goType` |
+| Go | Methods are declared outside their type, with a receiver: `func (s *Server) Get()` belongs to `Server`, and `s.` is treated like `self.` | `goReceiver`, `funcName`, `emitCall` |
+| Go | One `for_statement` covers range loops, C-style loops, `for cond {}` and `for {}` | `goLoopFactor` |
+| Go | `x := v`, `var x T = v`, and `&Server{db: d}` composite literals (which type the variable and record field values) | `goLocals`, `goVarSpec`, `goInit` |
+| Rust | Methods live in `impl Type` / `impl Trait for Type` blocks; the trait is a base | `rustImpl` |
+| Rust | Attributes (`#[get("/x")]`) are siblings of their item, kept for the next definition | `langHook` |
+| Rust | Macros: `sqlx::query!("...")` becomes a call named after the macro; formatting and logging macros are ignored | `rustMacro` |
+| Rust | `let x = Client::new()` types the variable; `mod pricing;` imports `pricing.rs` | `rustLet`, `langHook` |
+| Dart | A method is a signature followed by a sibling body | `dartMembers`, `dartFunc`, `dartSig` |
+| Dart | A call is an expression followed by selectors: `api.items()` is `api`, `.items`, `()` | `dartChain` |
+| Dart | Fields and locals (`final api = ShopApi();`), body-less constructors (`Api(this.base);`) | `dartField`, `dartLocals` |
+| Dart | `for (final x in xs)` and C-style `for` | `dartLoopFactor` |
+
+`emitCall` is the half of `visitCall` that records a call. Dart selector chains and Rust macros use it directly.
+
+Go's interfaces are implicit: no type says it implements one. `newProject` (in `resolve.go`) gives an interface every type whose methods include all of the interface's methods.
+
+`filesFor` maps each language's imports to files:
+- **Go:** a package is a directory, so `example.com/shop/api/store` → the files in `store/`.
+- **Rust:** `crate::store::save` → `store.rs` or `store/mod.rs`.
+- **Dart:** `package:app/x.dart` → `lib/x.dart`, and relative paths.
+
+The new languages' frameworks and clients:
+- **Routes:** Go `net/http` (including Go 1.22 `"GET /x"` patterns), gin, echo, chi and gorilla; Rust actix and rocket attributes and axum's `.route("/x", get(h))`.
+- **HTTP:** Go `http.Get` and `http.NewRequest`; Rust reqwest; Dart `http`, Dio, and `http.Request(method, uri)` sent later.
+- **Databases:** Go `database/sql`, sqlx, pgx and gorm (with the driver from `sql.Open("postgres", ...)`); Rust sqlx and diesel; Dart sqflite and Firestore.
+- **URLs:** `fmt.Sprintf("%s/x", base)`, `format!("{}/x", base)`, `Uri.parse(...)`, `Uri.https(host, path)`, Dart's `'$base/x'`, and env lookups (`os.Getenv`, `env::var`, `String.fromEnvironment`, flutter_dotenv, viper).
+- **Entrypoints:**
+  - Flutter: `initState`, `onPressed: handler`, and a widget's `build` when its own inline handlers lead to I/O. A `main` that only calls `runApp` is left out.
+  - Go cron: robfig `AddFunc("@every 1h", job)` and gocron.
 
 ### The IR: `internal/ir/ir.go`
 
@@ -351,6 +388,7 @@ The Go types of `graph.json`: `Graph`, `Node`, `Edge`, `Step`, `Ref`, `Field`, `
 | `symbols/` | services identified by the variable a URL comes from when its value is unknown |
 | `steps/` | step dependencies and parallel groups in several languages |
 | `factory/` | calls through a factory and through interfaces, DI registrations per environment, options sections, primary constructors, Cloudinary |
+| `newlangs/` | a Go API, a Rust worker and a Flutter app that calls the Go API: implicit interfaces, routes in each framework, sqlx, reqwest, Dio, env-based URLs, Flutter entrypoints, and recursion in Go and Rust |
 | `entries/` | every kind of entrypoint: a MAUI page, a React Native screen, Spring `@Scheduled` and a Kafka listener, Hangfire, a background service, a SignalR hub, Python `schedule` and `__main__` |
 
 `internal/server` and `internal/github` have their own tests for the API, sign-in and safe tarball extraction.
@@ -368,4 +406,4 @@ The Go types of `graph.json`: `Graph`, `Node`, `Edge`, `Step`, `Ref`, `Field`, `
 - **URLs built from values that only exist at runtime** become a node named after their source variable, or "External HTTP · Class".
 - **Data passed through mutable object fields or callbacks** isn't followed by step dependencies.
 - **A single input size *n*** stands for every collection.
-- **Languages:** Dart (Flutter), Kotlin, Swift, Go, Rust and others aren't parsed yet. A Flutter app's generated platform folders are skipped, so a Flutter project scans as empty. Adding a language means a grammar in `internal/lang` and a spec in `internal/extract/spec.go`.
+- **Languages:** Kotlin, Swift, PHP, Ruby and others aren't parsed yet. A Flutter app's generated platform folders (`android/`, `ios/`, `linux/`…) are skipped. Adding a language means a grammar in `internal/lang`, a spec in `internal/extract`, and handlers for whatever doesn't fit the generic walker (see `newlangs.go`).

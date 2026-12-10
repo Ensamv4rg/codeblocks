@@ -1,0 +1,5 @@
+name: shop_app
+dependencies:
+  flutter:
+    sdk: flutter
+  dio: ^5.0.0

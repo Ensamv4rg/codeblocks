@@ -7,6 +7,7 @@ import (
 	ts "github.com/tree-sitter/go-tree-sitter"
 
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/ir"
+	"github.com/Ensamv4rg/codeblocks/scanner/internal/lang"
 )
 
 // visitLoop works out how many times a loop runs relative to the input size
@@ -38,6 +39,8 @@ func (w *walker) visitLoop(n *ts.Node, c ctx) {
 			w.visit(ch, c)
 		case ch.Kind() == "for_in_clause":
 			w.visit(ch.ChildByFieldName("right"), c)
+		case ch.Kind() == "range_clause": // Go: the collection is evaluated once
+			w.visit(ch, c)
 		default:
 			w.visit(ch, inner)
 		}
@@ -45,6 +48,7 @@ func (w *walker) visitLoop(n *ts.Node, c ctx) {
 }
 
 var (
+	rustRangeRe  = regexp.MustCompile(`^\(?-?\d+\s*\.\.=?\s*-?\d+\)?$`) // 0..10
 	constRangeRe = regexp.MustCompile(`^range\(\s*-?\d+\s*(,\s*-?\d+\s*){0,2}\)$`)
 	literalSeqRe = regexp.MustCompile(`^[\[\({]\s*([-\d.'"\w]+\s*,\s*)*[-\d.'"\w]*\s*[\]\)}]$`)
 	halvingRe    = regexp.MustCompile(`(/|//)\s*2\b|>>\s*1\b|\*=\s*2\b|/=\s*2\b|>>=\s*1\b|<<=\s*1\b|\bmid\b|\bhalf\b`)
@@ -61,6 +65,15 @@ func (w *walker) loopFactor(n *ts.Node) (ir.Cost, string) {
 	k := n.Kind()
 	sp := w.sp
 	switch {
+	case w.f.Lang == lang.Go && k == "for_statement":
+		return w.goLoopFactor(n)
+	case w.f.Lang == lang.Dart && k == "for_statement":
+		return w.dartLoopFactor(n)
+	case k == "loop_expression": // Rust: loop { }
+		if backgroundRe.MatchString(w.text(n)) {
+			return ir.ON, "background loop: runs until cancelled (periodic job or listener)"
+		}
+		return ir.ON, "infinite loop: runs until something inside breaks out (event loop or polling?)"
 	case sp.compr[k]:
 		f := ir.O1
 		for _, ch := range named(n) {
@@ -92,23 +105,26 @@ func (w *walker) loopFactor(n *ts.Node) (ir.Cost, string) {
 		}
 		return ir.ON, ""
 	default: // while / do-while
-		cond := strings.TrimSpace(w.text(n.ChildByFieldName("condition")))
-		body := w.text(n.ChildByFieldName("body"))
-		switch {
-		case infiniteRe.MatchString(cond):
-			return ir.ON, "infinite loop: runs until something inside breaks out (event loop or polling?)"
-		case halvingRe.MatchString(body) || halvingRe.MatchString(cond):
-			return ir.OLogN, ""
-		case iteratorRe.MatchString(cond):
-			return ir.ON, ""
-		case compareRe.MatchString(cond) && counterRe.MatchString(body):
-			return ir.ON, ""
-		}
-		if backgroundRe.MatchString(cond) {
-			return ir.ON, "background loop: runs until cancelled (periodic job or listener)"
-		}
-		return ir.ON, "loop bound depends on runtime data: while " + clip(cond, 60)
+		return w.whileFactor(strings.TrimSpace(w.text(n.ChildByFieldName("condition"))), w.text(n.ChildByFieldName("body")))
 	}
+}
+
+// whileFactor: a loop that runs while cond holds.
+func (w *walker) whileFactor(cond, body string) (ir.Cost, string) {
+	switch {
+	case infiniteRe.MatchString(cond):
+		return ir.ON, "infinite loop: runs until something inside breaks out (event loop or polling?)"
+	case halvingRe.MatchString(body) || halvingRe.MatchString(cond):
+		return ir.OLogN, ""
+	case iteratorRe.MatchString(cond):
+		return ir.ON, ""
+	case compareRe.MatchString(cond) && counterRe.MatchString(body):
+		return ir.ON, ""
+	}
+	if backgroundRe.MatchString(cond) {
+		return ir.ON, "background loop: runs until cancelled (periodic job or listener)"
+	}
+	return ir.ON, "loop bound depends on runtime data: while " + clip(cond, 60)
 }
 
 // constantConjunct: i < 10, or i < 50 && more() (the constant part caps the loop).
@@ -125,7 +141,7 @@ func constantConjunct(cond string) bool {
 // iterableFactor: iterating a literal or a constant range is O(1); anything else is O(n).
 func (w *walker) iterableFactor(it *ts.Node) ir.Cost {
 	t := strings.TrimSpace(w.text(it))
-	if constRangeRe.MatchString(t) || literalSeqRe.MatchString(t) {
+	if constRangeRe.MatchString(t) || literalSeqRe.MatchString(t) || rustRangeRe.MatchString(t) {
 		return ir.O1
 	}
 	return ir.ON

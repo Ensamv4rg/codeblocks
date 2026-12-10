@@ -9,7 +9,7 @@ How codeblocks got to where it is: what changed at each step, and why. Most step
 **The decisions made before writing code:**
 - **No AI in the core.** Call graphs, links to databases and APIs, and Big-O can all be read from the syntax tree. A deterministic scanner gives the same answer every time and can explain each link. AI would only ever be an optional extra for the cases the rules can't settle.
 - **Exact Big-O, including recursion.** Instead of guessing a function's cost, solve its recurrence from how the recursive call's argument shrinks, using the master theorem for divide-and-conquer.
-- **Tree-sitter for parsing**, so one walker can handle six languages (Python, Java, C#, C++, JavaScript, TypeScript).
+- **Tree-sitter for parsing**, so one walker can handle many languages: six at first (Python, Java, C#, C++, JavaScript, TypeScript), Go, Rust and Dart later.
 - **Go for the scanner** (fast, one binary, good tree-sitter bindings). **React and TypeScript for the viewer**: the simulation is simple arithmetic per node, and running it in a Web Worker keeps the UI smooth. A game engine was considered and dropped, because it had to run on the web anyway.
 - **One file format**, `graph.json`, between the scanner and the viewer, so either can change without the other, and graphs can be written by hand.
 
@@ -169,9 +169,27 @@ Two findings on real projects:
 - A Flutter app scanned as empty, because Dart isn't parsed. Its generated platform folders, which had produced a meaningless `main`, are now skipped.
 - A backend's Hangfire jobs are enqueued from requests rather than scheduled, so they rightly aren't entrypoints.
 
+## 15. Go, Rust and Dart
+
+The Flutter app scanned as empty, so Dart support came first, with Go and Rust alongside.
+
+**What didn't fit the generic walker:**
+- **Go** declares methods outside their type, with a receiver.
+- **Go interfaces are implicit:** they get their implementations by matching method sets, since nothing says "implements".
+- **Rust** puts methods in `impl` blocks, its attributes are siblings of the function, and macros like `sqlx::query!` are calls.
+- **Dart** is the most unusual: a method's body is a sibling of its signature, and there are no call nodes at all. `api.items()` is an expression followed by selectors, so calls are rebuilt from those chains.
+
+**Testing on the real Flutter app** found more:
+- **Wrapper detection:** its API client sends `http.Request(method, _uri(path))` through `client.send`, the same built-then-sent pattern as Go's `NewRequest` and `Do`. Recognising it found the wrapper chain.
+- **Path constants:** each `Paths.login` constant had become its own "service". A relative path names an endpoint, not a service; now the client's base address names the service. That address was followed through the constructor to `String.fromEnvironment('API_BASE_URL', defaultValue: ...)`, so all API calls reach `api.example.com`.
+- **False matches:** `context.select(...)` looked like a database call (a receiver named `context` is EF Core's `DbContext` in C#), and `FlutterSecureStorage.delete` looked like a REST call because "securestorage" contains "rest". Both are fixed.
+- **Double counting:** a widget's `build` no longer counts as an entrypoint when it only reaches the API through a handler that's already one.
+
+Rescanning the other projects found two new, correct links: an SQLite store's queries, and the mobile client's token refresh matched to the backend route.
+
 ## What's next
 
-- **More languages**: Dart (Flutter), Kotlin, Swift, Go, Rust. Also service URLs from Kubernetes manifests.
+- **More languages**: Kotlin, Swift, PHP, Ruby. Also service URLs from Kubernetes manifests.
 - **Background jobs as asynchronous links**: work enqueued with Hangfire, Celery or BullMQ should run off the request, not inside it.
 - **Saving experiments**, including implementation choices, and comparing two runs side by side.
 - **A WebGL renderer** for very large graphs.

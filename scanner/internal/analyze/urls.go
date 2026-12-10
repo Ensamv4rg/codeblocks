@@ -33,19 +33,23 @@ func named(sym string, r urlTarget) urlTarget {
 	if r.found() || r.symbol != "" {
 		return r
 	}
-	return urlTarget{symbol: sym}
+	return urlTarget{symbol: sym, relative: r.relative} // Paths.login = '/Auth/Login' is still a path
 }
 
 var (
-	absURLRe   = regexp.MustCompile(`(?i)\b(?:https?|wss?)://(?:[^/\s"'@{}]+@)?([a-z0-9][a-z0-9.-]*[a-z0-9])(?::\d+)?`)
-	leadAbsRe  = regexp.MustCompile(`^(?i)(?:https?|wss?)://`)
-	quoteRe    = regexp.MustCompile("^(?:[rRbBfFuU]{1,2}|\\$@?|@\\$?)?(\"\"\"|'''|\"|'|`)")
-	chainRe    = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:(?:\?\.|!\.|\.|->|::)[A-Za-z_$][\w$]*|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*`)
-	strOpRe    = regexp.MustCompile(`(?:\?\.|\.)(?:rstrip|lstrip|strip|TrimEnd|TrimStart|Trim|trim|trimEnd|trimStart|ToString|toString|lower|upper|ToLower|ToLowerInvariant|replace|Replace|removesuffix|AbsoluteUri|OriginalString)(?:\((?:[^()]|\([^()]*\))*\))?$`)
-	urlCtorRe  = regexp.MustCompile(`^new\s+(?:System\.)?(Uri|URI|URL|HttpRequestMessage|Request|HttpGet|HttpPost|HttpPut|HttpDelete)\s*\((.*)\)\s*(?:\{[\s\S]*\})?$`)
-	baseKwRe   = regexp.MustCompile(`(?i)\b(?:base_url|baseURL|baseUrl|BaseAddress)\s*[:=]\s*(?:new\s+Uri\(\s*)?([^,}\n]+?)\s*\)?\s*(?:[,}\n]|$)`)
-	httpModule = map[string]bool{"requests": true, "httpx": true, "axios": true, "fetch": true, "http": true, "https": true, "urllib": true, "got": true, "aiohttp": true, "ky": true, "superagent": true, "cpr": true}
-	urlNameRe  = regexp.MustCompile(`(?i)url|uri|endpoint|address|target`)
+	absURLRe     = regexp.MustCompile(`(?i)\b(?:https?|wss?)://(?:[^/\s"'@{}]+@)?([a-z0-9][a-z0-9.-]*[a-z0-9])(?::\d+)?`)
+	leadAbsRe    = regexp.MustCompile(`^(?i)(?:https?|wss?)://`)
+	quoteRe      = regexp.MustCompile("^(?:[rRbBfFuU]{1,2}|\\$@?|@\\$?)?(\"\"\"|'''|\"|'|`)")
+	chainRe      = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:(?:\?\.|!\.|\.|->|::)[A-Za-z_$][\w$]*|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*`)
+	strOpRe      = regexp.MustCompile(`(?:\?\.|\.)(?:rstrip|lstrip|strip|TrimEnd|TrimStart|Trim|trim|trimEnd|trimStart|ToString|toString|lower|upper|ToLower|ToLowerInvariant|replace|Replace|removesuffix|AbsoluteUri|OriginalString)(?:\((?:[^()]|\([^()]*\))*\))?$`)
+	formatCallRe = regexp.MustCompile(`(?s)^(?:fmt\.Sprintf|format!?|String\.format|string\.Format)\s*\((.*)\)$`)
+	formatLeadRe = regexp.MustCompile(`^(?:%[sv]|\{(\w*)\})`)
+	uriFuncRe    = regexp.MustCompile(`(?s)^(?:Uri\.|url\.|Url::)(parse|tryParse|Parse|ParseRequestURI|https|http)\s*\((.*)\)$`)
+	dartInterpRe = regexp.MustCompile(`^\$([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)`)
+	urlCtorRe    = regexp.MustCompile(`^new\s+(?:System\.)?(Uri|URI|URL|HttpRequestMessage|Request|HttpGet|HttpPost|HttpPut|HttpDelete)\s*\((.*)\)\s*(?:\{[\s\S]*\})?$`)
+	baseKwRe     = regexp.MustCompile(`(?i)\b(?:base_url|baseURL|baseUrl|BaseAddress)\s*[:=]\s*(?:new\s+Uri\(\s*)?([^,}\n]+?)\s*\)?\s*(?:[,}\n]|$)`)
+	httpModule   = map[string]bool{"requests": true, "httpx": true, "axios": true, "fetch": true, "http": true, "https": true, "urllib": true, "got": true, "aiohttp": true, "ky": true, "superagent": true, "cpr": true}
+	urlNameRe    = regexp.MustCompile(`(?i)url|uri|endpoint|address|target`)
 	// Environment and configuration lookups; group 1 is the key.
 	configKeyRes = []*regexp.Regexp{
 		regexp.MustCompile(`os\.environ(?:\.get)?\s*[\[(]\s*["']([\w.:-]+)`),
@@ -56,6 +60,12 @@ var (
 		regexp.MustCompile(`Environment\.GetEnvironmentVariable\(\s*"([\w.:-]+)`),
 		regexp.MustCompile(`System\.getenv\(\s*"([\w.:-]+)`),
 		regexp.MustCompile(`\bgetenv\(\s*"([\w.:-]+)`),
+		regexp.MustCompile(`\bos\.(?:Getenv|LookupEnv)\(\s*"([\w.:-]+)`),              // Go
+		regexp.MustCompile(`\benv::var(?:_os)?\(\s*"([\w.:-]+)`),                      // Rust
+		regexp.MustCompile(`\benv!\(\s*"([\w.:-]+)`),                                  // Rust, at build time
+		regexp.MustCompile(`(?:String|bool|int)\.fromEnvironment\(\s*['"]([\w.:-]+)`), // Dart --dart-define
+		regexp.MustCompile(`dotenv\.(?:env\[|get\()\s*['"]([\w.:-]+)`),                // Dart flutter_dotenv
+		regexp.MustCompile(`viper\.GetString\(\s*"([\w.:-]+)`),                        // Go viper
 		regexp.MustCompile(`GetValue<[^>]*>\(\s*"([\w.:-]+)`),
 		regexp.MustCompile(`@Value\(\s*"\$\{([\w.:-]+)`),
 		regexp.MustCompile(`(?i)\b(?:_?config(?:uration)?|settings|cfg|conf|env|c)\s*\[\s*["']([\w.:-]+)["']\s*\]`),
@@ -80,6 +90,11 @@ func (p *project) urlTarget(fn *ir.Func, l *link, c *ir.Call) urlTarget {
 		return t
 	}
 	best := t.symbol // the first named source seen, used if no value turns up
+	if t.relative {
+		// A path (Paths.login) names an endpoint, not a service: the wrapper's or
+		// client's base address does. Keep the path's symbol only as a last resort.
+		best = ""
+	}
 	keep := func(r urlTarget) {
 		if best == "" && r.symbol != "" {
 			best = r.symbol
@@ -136,6 +151,9 @@ func (p *project) urlTarget(fn *ir.Func, l *link, c *ir.Call) urlTarget {
 			}
 		}
 	}
+	if best == "" {
+		best = t.symbol
+	}
 	return urlTarget{symbol: best, relative: t.relative}
 }
 
@@ -190,6 +208,48 @@ func (p *project) resolveExpr(fn *ir.Func, e string, depth int) urlTarget {
 			return urlTarget{key: key}
 		}
 	}
+	// fmt.Sprintf("%s/items", base), format!("{}/items", self.base): the first
+	// placeholder is the first argument after the format string.
+	if m := formatCallRe.FindStringSubmatch(e); m != nil {
+		args := splitArgs(m[1])
+		if len(args) > 0 {
+			f := strings.Trim(strings.TrimSpace(args[0]), "\"`")
+			switch {
+			case leadAbsRe.MatchString(f):
+				if h := absURLRe.FindStringSubmatch(f); h != nil {
+					return urlTarget{host: strings.ToLower(h[1])}
+				}
+			case formatLeadRe.MatchString(f):
+				if named := formatLeadRe.FindStringSubmatch(f)[1]; named != "" {
+					return p.resolveExpr(fn, named, depth+1) // format!("{base}/x")
+				}
+				if len(args) > 1 {
+					return p.resolveExpr(fn, args[1], depth+1)
+				}
+			case strings.HasPrefix(f, "/"):
+				return urlTarget{relative: true}
+			}
+		}
+		return urlTarget{}
+	}
+	// Uri.parse(x) / Uri.https("host", "/path") / url.Parse(x) / Url::parse(x), maybe
+	// followed by more calls: Uri.parse('$base/x').replace(queryParameters: q)
+	if m := uriFuncRe.FindStringSubmatch(e); m != nil {
+		open := strings.Index(e, "(")
+		if end := matchParen(e, open); end > open {
+			m[2] = e[open+1 : end]
+		}
+		args := splitArgs(m[2])
+		if len(args) == 0 {
+			return urlTarget{}
+		}
+		if m[1] == "https" || m[1] == "http" { // Dart Uri.https(authority, path)
+			if host := strings.Trim(strings.TrimSpace(args[0]), "'\""); host != "" && !strings.ContainsAny(host, "$({") {
+				return urlTarget{host: strings.ToLower(host)}
+			}
+		}
+		return p.resolveExpr(fn, args[0], depth+1)
+	}
 	// new Uri(x) / new HttpRequestMessage(method, url): the URL argument.
 	if m := urlCtorRe.FindStringSubmatch(e); m != nil {
 		for _, a := range splitArgs(m[2]) {
@@ -209,6 +269,8 @@ func (p *project) resolveExpr(fn *ir.Func, e string, depth int) urlTarget {
 			if h := absURLRe.FindStringSubmatch(body); h != nil {
 				return urlTarget{host: strings.ToLower(h[1])}
 			}
+		case dartInterpRe.MatchString(body): // Dart '$base/items'
+			return p.resolveExpr(fn, dartInterpRe.FindStringSubmatch(body)[1], depth+1)
 		case strings.HasPrefix(body, "${"), strings.HasPrefix(body, "{") && !strings.HasPrefix(body, "{{"):
 			open := 1
 			if strings.HasPrefix(body, "${") {
@@ -244,6 +306,23 @@ func (p *project) resolveExpr(fn *ir.Func, e string, depth int) urlTarget {
 		}
 	}
 	return t
+}
+
+// matchParen returns the index of the parenthesis closing the one at i.
+func matchParen(s string, i int) int {
+	depth := 0
+	for j := i; j < len(s); j++ {
+		switch s[j] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
 }
 
 // matchBrace returns the index of the brace closing the one at i.
@@ -371,7 +450,14 @@ func (p *project) resolvePath(fn *ir.Func, term string, depth int) urlTarget {
 	member := segs[len(segs)-1]
 	prefix := segs[:len(segs)-1]
 	if (prefix[0] == "self" || prefix[0] == "this") && len(prefix) == 1 && fn.Class != "" {
-		return p.classMember(fn, fn.Class, member, depth+1)
+		r := p.classMember(fn, fn.Class, member, depth+1)
+		if !r.found() {
+			// Set where the object is built: Feed { base: env::var("FEED_URL") }, &Server{base: b}
+			if c := p.constructedMember(svc, fn.Class, member, depth+1); c.found() {
+				return c
+			}
+		}
+		return r
 	}
 	// module.CONSTANT via an import alias
 	if len(prefix) == 1 {

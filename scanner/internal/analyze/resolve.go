@@ -11,6 +11,7 @@ import (
 
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/discover"
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/ir"
+	"github.com/Ensamv4rg/codeblocks/scanner/internal/lang"
 )
 
 type project struct {
@@ -86,6 +87,31 @@ func newProject(svcs []*discover.Service, rootCfg string) *project {
 					if c.Name == fn.Class {
 						p.classOf[fn] = c
 					}
+				}
+			}
+		}
+		// Go: a type implements an interface by having its methods; nothing says so.
+		for name, parts := range p.classes[s] {
+			var need []string
+			for _, c := range parts {
+				need = append(need, c.Methods...)
+			}
+			if len(need) == 0 {
+				continue
+			}
+			for typ, methods := range p.methods[s] {
+				if typ == name {
+					continue
+				}
+				all := true
+				for _, m := range need {
+					if len(methods[m]) == 0 {
+						all = false
+						break
+					}
+				}
+				if all && indexOf(p.impls[s][name], typ) < 0 {
+					p.impls[s][name] = append(p.impls[s][name], typ)
 				}
 			}
 		}
@@ -467,6 +493,55 @@ func (p *project) alternatives(svc *discover.Service, iface, name string, fns []
 	return out
 }
 
+// goPackageFiles: a Go package is a directory; an import path ends with it.
+func goPackageFiles(svc *discover.Service, source string) []*ir.File {
+	segs := strings.Split(source, "/")
+	for i := range segs { // longest suffix first: shop/store, then store
+		suffix := strings.Join(segs[i:], "/")
+		var out []*ir.File
+		for _, f := range svc.Files {
+			dir := path.Dir(f.Rel)
+			if dir == suffix || strings.HasSuffix(dir, "/"+suffix) {
+				out = append(out, f)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+// rustModuleFiles: crate::store::save -> store.rs or store/mod.rs (the last
+// segment may be an item in the module rather than the module).
+func rustModuleFiles(svc *discover.Service, from *ir.File, source string) []*ir.File {
+	src := strings.Trim(strings.Split(source, "{")[0], ": ")
+	segs := strings.Split(src, "::")
+	base := ""
+	switch segs[0] {
+	case "crate":
+		segs = segs[1:]
+	case "self":
+		base, segs = path.Dir(from.Rel), segs[1:]
+	case "super":
+		base, segs = path.Dir(path.Dir(from.Rel)), segs[1:]
+	}
+	for n := len(segs); n >= 1; n-- {
+		want := path.Join(append([]string{base}, segs[:n]...)...)
+		var out []*ir.File
+		for _, f := range svc.Files {
+			rel := strings.TrimSuffix(f.Rel, ".rs")
+			if rel == want || strings.HasSuffix(rel, "/"+want) || strings.HasSuffix(rel, "/"+want+"/mod") || rel == want+"/mod" {
+				out = append(out, f)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
 // pick chooses among overloads the one whose parameter count fits the call
 // (optional parameters make this approximate), falling back to the first.
 func pick(fns []*ir.Func, argc int) *ir.Func {
@@ -577,6 +652,19 @@ func (p *project) imported(file *ir.File, name string) []*ir.Func {
 // filesFor maps an import source to files in the same service.
 func (p *project) filesFor(from *ir.File, source string) []*ir.File {
 	svc := p.svcOf[from]
+	switch from.Lang {
+	case lang.Go:
+		return goPackageFiles(svc, source)
+	case lang.Rust:
+		return rustModuleFiles(svc, from, source)
+	case lang.Dart:
+		source = strings.TrimPrefix(source, "package:")
+		if i := strings.Index(source, "/"); i > 0 && !strings.HasPrefix(source, ".") && !strings.HasSuffix(source[:i], ".dart") {
+			source = "lib/" + source[i+1:] // package:app/x.dart is lib/x.dart in app
+		} else if !strings.HasPrefix(source, ".") {
+			source = "./" + source // a path relative to this file
+		}
+	}
 	var want string
 	switch {
 	case strings.HasPrefix(source, "."):

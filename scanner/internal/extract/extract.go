@@ -77,6 +77,16 @@ func named(n *ts.Node) []*ts.Node {
 }
 
 func (w *walker) children(n *ts.Node, c ctx) {
+	if w.f.Lang == lang.Dart && n != nil {
+		switch n.Kind() {
+		case "program", "class_body", "extension_body", "enum_body", "mixin_body":
+			w.dartMembers(n, c)
+			return
+		}
+		if w.dartChain(n, c) {
+			return
+		}
+	}
 	for _, ch := range named(n) {
 		if w.sp.decorator[ch.Kind()] && (w.f.Lang == lang.TypeScript || w.f.Lang == lang.JavaScript) {
 			w.pending = append(w.pending, w.text(ch))
@@ -97,6 +107,9 @@ func (w *walker) visit(n *ts.Node, c ctx) {
 			uses := identsOf(w.text(value))
 			defer func() { fn.Flows = append(fn.Flows, ir.Flow{At: len(fn.Calls), Targets: targets, Uses: uses}) }()
 		}
+	}
+	if w.langHook(n, c) {
+		return
 	}
 	switch {
 	case sp.skip[k]:
@@ -301,7 +314,7 @@ func (w *walker) typeNames(n *ts.Node) []string {
 // retType is a function's declared return type (C#/Java "returns"/"type",
 // TypeScript/Python "return_type"), without void.
 func (w *walker) retType(n *ts.Node) string {
-	for _, field := range []string{"returns", "return_type", "type"} {
+	for _, field := range []string{"returns", "return_type", "result", "type"} {
 		if t := n.ChildByFieldName(field); t != nil {
 			typ := normType(w.text(t))
 			if typ == "" || typ == "void" || typ == "None" || typ == "Task" || typ == "Promise" {
@@ -354,6 +367,11 @@ func (w *walker) visitFunc(n *ts.Node, c ctx) {
 	fn := &ir.Func{Name: name, Class: className, Line: line(n), Decorators: decorators, Vars: map[string]string{}, Consts: map[string]string{}, File: w.f}
 	w.params(n, fn, c.class)
 	fn.RetType = w.retType(n)
+	if w.f.Lang == lang.Go {
+		if typ, self := w.goReceiver(n); self != "" && self != "_" {
+			fn.Self, fn.Vars[self] = self, typ
+		}
+	}
 	if body.Kind() == "arrow_expression_clause" || (body.Kind() != "statement_block" && body.Kind() != "block" && n.Kind() == "arrow_function") {
 		// int Total() => a + b; / const f = () => expr: the expression is what it returns
 		fn.Returns = append(fn.Returns, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(w.text(body)), "=>")))
@@ -372,6 +390,10 @@ func (w *walker) hasClass(name string) bool {
 }
 
 func (w *walker) funcName(n *ts.Node) (name, owner string) {
+	if w.f.Lang == lang.Go && n.Kind() == "method_declaration" {
+		owner, _ = w.goReceiver(n) // func (s *Server) GetOrder(...)
+		return w.text(n.ChildByFieldName("name")), owner
+	}
 	if w.f.Lang != lang.Cpp {
 		return w.text(n.ChildByFieldName("name")), ""
 	}
@@ -651,6 +673,9 @@ func (w *walker) visitAssign(n *ts.Node, c ctx) bool {
 }
 
 func (w *walker) visitImport(n *ts.Node) {
+	if w.importNewLang(n) {
+		return
+	}
 	f := w.f
 	switch f.Lang {
 	case lang.Python:
@@ -745,7 +770,14 @@ var iterMethods = map[string]ir.Cost{
 var routeVerbs = map[string]string{
 	"get": "GET", "post": "POST", "put": "PUT", "delete": "DELETE", "patch": "PATCH", "all": "ANY",
 	"mapget": "GET", "mappost": "POST", "mapput": "PUT", "mapdelete": "DELETE", "mappatch": "PATCH",
+	"handlefunc": "ANY", "handle": "ANY", // Go net/http, gorilla/mux
 }
+
+// Go 1.22: mux.HandleFunc("GET /items/{id}", h)
+var (
+	goPatternRe = regexp.MustCompile(`^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(/.*)$`)
+	goMethodsRe = regexp.MustCompile(`\.Methods\(\s*"(\w+)"`)
+)
 
 func (w *walker) callParts(n *ts.Node) (name, recv string, args *ts.Node) {
 	args = n.ChildByFieldName("arguments")
@@ -768,6 +800,18 @@ func (w *walker) callParts(n *ts.Node) (name, recv string, args *ts.Node) {
 		obj, prop = "expression", "name"
 	case "field_expression":
 		obj, prop = "argument", "field"
+		if w.f.Lang == lang.Rust {
+			obj = "value"
+		}
+	case "selector_expression": // Go
+		obj, prop = "operand", "field"
+	case "scoped_identifier": // Rust: Client::new, reqwest::get
+		obj, prop = "path", "name"
+	case "generic_function": // Rust: parse::<u32>
+		if inner := fn.ChildByFieldName("function"); inner != nil {
+			return lastSegment(strings.ReplaceAll(w.text(inner), "::", ".")), "", args
+		}
+		return "", "", args
 	case "qualified_identifier":
 		obj, prop = "scope", "name"
 	case "generic_name", "template_function":
@@ -807,8 +851,19 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 	// Route registration: app.get('/path', handler), svr.Get("/x", [](...){...}), app.MapPost("/x", ...)
 	if verb, ok := routeVerbs[strings.ToLower(name)]; ok && recv != "" && len(argNodes) >= 2 && w.sp.str[argNodes[0].Kind()] {
 		path := unquote(w.text(argNodes[0]))
+		if m := goPatternRe.FindStringSubmatch(path); m != nil {
+			verb, path = m[1], m[2]
+		}
 		last := argNodes[len(argNodes)-1]
-		if strings.HasPrefix(path, "/") && (w.sp.lambda[last.Kind()] || last.Kind() == "identifier" || strings.HasSuffix(last.Kind(), "member_expression") || last.Kind() == "attribute") {
+		if verb == "ANY" && w.f.Lang == lang.Go {
+			// gorilla/mux: r.HandleFunc("/x", h).Methods("POST")
+			if p := n.Parent(); p != nil {
+				if m := goMethodsRe.FindStringSubmatch(w.text(p)); m != nil {
+					verb = strings.ToUpper(m[1])
+				}
+			}
+		}
+		if strings.HasPrefix(path, "/") && (w.sp.lambda[last.Kind()] || last.Kind() == "identifier" || strings.HasSuffix(last.Kind(), "member_expression") || last.Kind() == "attribute" || last.Kind() == "selector_expression") {
 			if w.sp.lambda[last.Kind()] {
 				fn := &ir.Func{Name: verb + " " + path, Line: line(n), Vars: map[string]string{}, Consts: map[string]string{}, File: w.f, RouteMethod: verb, RoutePath: path}
 				w.params(last, fn, nil)
@@ -831,7 +886,30 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 		}
 	}
 
-	if c.fn != nil && w.f.Lang == lang.Python && name != "" && name[0] >= 'A' && name[0] <= 'Z' {
+	inner := w.emitCall(n, name, recv, args, argNodes, c)
+	// Walk the callee (for chained calls) and the arguments.
+	if fn := n.ChildByFieldName("function"); fn != nil {
+		w.visit(fn, c)
+	}
+	if obj := n.ChildByFieldName("object"); obj != nil {
+		w.visit(obj, c)
+	}
+	if args != nil && w.sp.compr[args.Kind()] { // Python: sum(x for x in xs)
+		w.visit(args, inner)
+		return
+	}
+	for _, a := range named(args) {
+		w.visit(a, inner)
+	}
+}
+
+// emitCall records a call made in the current function and returns the context
+// for walking its arguments. n is the node the call's position comes from.
+func (w *walker) emitCall(n *ts.Node, name, recv string, args *ts.Node, argNodes []*ts.Node, c ctx) ctx {
+	if c.fn != nil && c.fn.Self != "" && (recv == c.fn.Self || strings.HasPrefix(recv, c.fn.Self+".")) {
+		recv = "self" + recv[len(c.fn.Self):] // Go: the receiver variable is self
+	}
+	if c.fn != nil && (w.f.Lang == lang.Python || w.f.Lang == lang.Dart) && recv == "" && name != "" && name[0] >= 'A' && name[0] <= 'Z' {
 		c.fn.Creates = append(c.fn.Creates, name) // Order(...) constructs an Order
 	}
 	if c.fn != nil && name != "" {
@@ -870,27 +948,24 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 	}
 	if f, ok := iterMethods[name]; ok && c.fn != nil {
 		for _, a := range argNodes {
-			if w.sp.lambda[a.Kind()] {
+			if w.sp.lambda[a.Kind()] || containsKind(a, w.sp.lambda) {
 				inner.mult = c.mult.Mul(f)
 				c.fn.Loops = append(c.fn.Loops, inner.mult)
 				break
 			}
 		}
 	}
-	// Walk the callee (for chained calls) and the arguments.
-	if fn := n.ChildByFieldName("function"); fn != nil {
-		w.visit(fn, c)
+	return inner
+}
+
+// containsKind: a node of one of the kinds directly inside n (Dart wraps arguments).
+func containsKind(n *ts.Node, kinds set) bool {
+	for _, ch := range named(n) {
+		if kinds[ch.Kind()] {
+			return true
+		}
 	}
-	if obj := n.ChildByFieldName("object"); obj != nil {
-		w.visit(obj, c)
-	}
-	if args != nil && w.sp.compr[args.Kind()] { // Python: sum(x for x in xs)
-		w.visit(args, inner)
-		return
-	}
-	for _, a := range named(args) {
-		w.visit(a, inner)
-	}
+	return false
 }
 
 var (
@@ -1299,8 +1374,12 @@ func identsOf(s string) []string {
 func (w *walker) assignTargets(n *ts.Node) ([]string, *ts.Node) {
 	var left, value *ts.Node
 	switch n.Kind() {
-	case "assignment", "assignment_expression", "augmented_assignment":
+	case "assignment", "assignment_expression", "augmented_assignment", "short_var_declaration", "assignment_statement":
 		left, value = n.ChildByFieldName("left"), n.ChildByFieldName("right")
+	case "let_declaration":
+		left, value = n.ChildByFieldName("pattern"), n.ChildByFieldName("value")
+	case "initialized_variable_definition":
+		left, value = n.ChildByFieldName("name"), n.ChildByFieldName("value")
 	case "variable_declarator", "init_declarator":
 		value = n.ChildByFieldName("value")
 		left = n.ChildByFieldName("name")

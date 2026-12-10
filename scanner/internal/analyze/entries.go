@@ -10,6 +10,7 @@ import (
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/discover"
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/graph"
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/ir"
+	"github.com/Ensamv4rg/codeblocks/scanner/internal/lang"
 )
 
 // Entrypoints: where traffic comes from. "Nothing calls this function" alone
@@ -65,10 +66,16 @@ var (
 
 	// ---- UI: mobile, desktop and web clients ----
 	uiDecRe       = regexp.MustCompile(`^\[?\s*(RelayCommand|ICommand|AsyncRelayCommand)\b|^@(HostListener|OnClick|OnLongClick)\b`)
-	uiLifecycleRe = regexp.MustCompile(`^(OnAppearing|OnNavigatedTo|OnInitialized|OnInitializedAsync|OnParametersSet|OnParametersSetAsync|OnAfterRenderAsync|OnLoad|OnLoaded|ViewDidLoad|ngOnInit|componentDidMount|onCreate|onStart|onResume|onClick|onLongClick|onViewCreated|onCreateView)$`)
-	uiBaseRe      = regexp.MustCompile(`(Page|Window|View|Control|ComponentBase|Activity|Fragment|Component|Form|Screen)$`)
-	jsxHandlerRe  = regexp.MustCompile(`\bon[A-Z]\w*\s*=\s*\{`)
-	effectHookRe  = regexp.MustCompile(`^(useEffect|useLayoutEffect|useFocusEffect|useQuery|useInfiniteQuery|useSWR|useMutation|onMounted)$`)
+	uiLifecycleRe = regexp.MustCompile(`^(initState|didChangeDependencies|OnAppearing|OnNavigatedTo|OnInitialized|OnInitializedAsync|OnParametersSet|OnParametersSetAsync|OnAfterRenderAsync|OnLoad|OnLoaded|ViewDidLoad|ngOnInit|componentDidMount|onCreate|onStart|onResume|onClick|onLongClick|onViewCreated|onCreateView)$`)
+	uiBaseRe      = regexp.MustCompile(`(Page|Window|View|Control|ComponentBase|Activity|Fragment|Component|Form|Screen|State|Widget)$`)
+	// Flutter: onPressed: submit, onTap: _openDetails (a named handler, not an inline closure)
+	dartHandlerRe = regexp.MustCompile(`\bon[A-Z]\w*\s*:\s*(?:this\.)?([A-Za-z_]\w*)\s*[,)\n]`)
+	// Go: c.AddFunc("@every 5m", job) (robfig/cron), s.Every(5).Minutes().Do(job) (gocron)
+	goCronRe     = regexp.MustCompile(`\.AddFunc\(\s*"([^"]+)"\s*,\s*([\w.]+)`)
+	goCronEvRe   = regexp.MustCompile(`\.Every\((\d+)\)\.(Seconds?|Minutes?|Hours?|Days?)\(\)\.Do\(\s*([\w.]+)`)
+	goEveryRe    = regexp.MustCompile(`^@every\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$`)
+	jsxHandlerRe = regexp.MustCompile(`\bon[A-Z]\w*\s*=\s*\{`)
+	effectHookRe = regexp.MustCompile(`^(useEffect|useLayoutEffect|useFocusEffect|useQuery|useInfiniteQuery|useSWR|useMutation|onMounted)$`)
 )
 
 // periodOfCron estimates how often a cron expression fires, in seconds. It reads
@@ -128,6 +135,25 @@ func pyArgsPeriod(args string) float64 {
 		total += pyPeriod(m[1], n)
 	}
 	return total
+}
+
+// goCronPeriod: "@every 1h30m", "@hourly", or a cron expression.
+func goCronPeriod(spec string) float64 {
+	switch spec {
+	case "@hourly":
+		return 3600
+	case "@daily", "@midnight":
+		return 86400
+	case "@weekly":
+		return 7 * 86400
+	}
+	if m := goEveryRe.FindStringSubmatch(spec); m != nil {
+		h, _ := strconv.ParseFloat("0"+m[1], 64)
+		mi, _ := strconv.ParseFloat("0"+m[2], 64)
+		s, _ := strconv.ParseFloat("0"+m[3], 64)
+		return h*3600 + mi*60 + s
+	}
+	return periodOfCron(spec)
 }
 
 // every names a period: "every 5 min".
@@ -264,14 +290,31 @@ func (b *builder) entrypoints(routes []*route) {
 	}
 	for fn := range b.fnID {
 		s := b.p.svcOf[fn.File]
-		if (fn.Name == "main" || fn.Name == "Main") && !hasEntry[s] {
+		if (fn.Name == "main" || fn.Name == "Main") && !hasEntry[s] && !strings.Contains(fn.File.Text, "runApp(") { // Flutter's main only starts the app
 			add(&entryCand{fn: fn, name: "main (" + fn.File.Rel + ")", kind: kindCLI, reason: "the program's main function"})
 		}
 	}
 
+	// A widget's build() counts only for I/O it reaches without going through
+	// another entrypoint (onPressed: _submit is already one): no double counting.
+	reachOwnIO := b.reachability(adj, func(id string) bool { return io[id] })
+	viaOthers := func(id string) bool {
+		if io[id] {
+			return false
+		}
+		for _, to := range adj[id] {
+			if _, isEntry := cands[to]; !isEntry && reachOwnIO(to) {
+				return false
+			}
+		}
+		return true
+	}
 	ids := make([]string, 0, len(cands))
 	for id, c := range cands {
 		if c.kind == kindUI && !reachIO(id) {
+			continue
+		}
+		if strings.HasPrefix(c.reason, "widget handlers") && viaOthers(id) {
 			continue
 		}
 		ids = append(ids, id)
@@ -405,6 +448,10 @@ func (b *builder) fileEntries(s *discover.Service, f *ir.File, add func(*entryCa
 		if uiLifecycleRe.MatchString(fn.Name) && (cls == nil || hasBase(func(b string) bool { return uiBaseRe.MatchString(b) }) || uiBaseRe.MatchString(fn.Class) || strings.HasSuffix(fn.Class, "ViewModel")) {
 			add(&entryCand{fn: fn, name: who, kind: kindUI, reason: "screen lifecycle (" + fn.Name + ")"})
 		}
+		// Flutter: a widget's build() holds its handlers (onPressed: () { ... }).
+		if f.Lang == lang.Dart && fn.Name == "build" && hasBase(func(b string) bool { return uiBaseRe.MatchString(b) }) {
+			add(&entryCand{fn: fn, name: who, kind: kindUI, reason: "widget handlers (inside build)"})
+		}
 		// React / React Native components: a screen with handlers or data hooks.
 		if jsx && fn.Class == "" && startsUpper(fn.Name) {
 			for _, c := range fn.Calls {
@@ -492,6 +539,20 @@ func (b *builder) fileEntries(s *discover.Service, f *ir.File, add func(*entryCa
 	for _, m := range apschedAddRe.FindAllStringSubmatch(t, -1) {
 		p := pyArgsPeriod(m[3])
 		named(m[1], kindSchedule, "APScheduler job: "+every(p), p)
+	}
+	if f.Lang == lang.Dart {
+		for _, m := range dartHandlerRe.FindAllStringSubmatch(t, -1) {
+			named(m[1], kindUI, "UI handler ("+strings.SplitN(strings.TrimSpace(m[0]), ":", 2)[0]+")", 0)
+		}
+	}
+	for _, m := range goCronRe.FindAllStringSubmatch(t, -1) {
+		p := goCronPeriod(m[1])
+		named(m[2][strings.LastIndex(m[2], ".")+1:], kindSchedule, "cron job '"+m[1]+"': "+every(p), p)
+	}
+	for _, m := range goCronEvRe.FindAllStringSubmatch(t, -1) {
+		n, _ := strconv.ParseFloat(m[1], 64)
+		p := pyPeriod(strings.ToLower(m[2]), n)
+		named(m[3][strings.LastIndex(m[3], ".")+1:], kindSchedule, "gocron job: "+every(p), p)
 	}
 	for _, m := range socketOnRe.FindAllStringSubmatch(t, -1) {
 		named(m[2], kindRealtime, "socket event '"+m[1]+"'", 0)

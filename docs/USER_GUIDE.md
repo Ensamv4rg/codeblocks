@@ -198,6 +198,6 @@ The map comes from reading the code, not from running it. What it can't see:
 - **Calls hidden behind reflection, dynamic imports or runtime configuration** can be missing.
 - **URLs built at runtime** from values that aren't in the code become a service named after the variable they come from, or "External HTTP".
 - **A single *n*** stands for every input size in the system.
-- **Languages:** the scanner reads Python, Java, C#, C++, JavaScript and TypeScript. Apps in other languages, such as Flutter (Dart), Kotlin or Swift, can't be scanned yet. Their backends can, and you can add their entrypoints by hand.
+- **Languages:** the scanner reads Python, Java, C#, C++, JavaScript, TypeScript, Go, Rust and Dart (Flutter). Apps in other languages, such as Kotlin or Swift, can't be scanned yet. Their backends can, and you can add their entrypoints by hand.
 
 If a number looks wrong, change it in the panel: latency, concurrency, timeouts, retries and fallbacks can all be overridden.

@@ -50,6 +50,8 @@ type Class struct {
 	ConstFn map[string]*Func
 	// HTTP clients held in fields and their base URL expression (_http.BaseAddress = ...).
 	ClientBase map[string]string
+	// Go interfaces: the methods a type must have to implement it (Go never says so).
+	Methods []string
 }
 
 // Flow: Targets = an expression using Uses, after the first At calls.
@@ -87,6 +89,7 @@ type Func struct {
 	Accesses   []Access          // member reads/writes on variables and fields
 	Returns    []string          // expressions returned
 	RetType    string            // declared return type, if any (Task<T> unwrapped)
+	Self       string            // Go: the receiver variable (s in func (s *Server) ...)
 	News       []New             // objects constructed
 	Flows      []Flow            // assignments, in order, for dataflow between calls
 	Creates    []string          // types constructed (new Order(...), Order(...))

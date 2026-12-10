@@ -6,7 +6,7 @@ codeblocks turns a repository into a map you can zoom into, from services down t
 
 ## What it shows
 
-- **Structure:** services, modules, classes and functions, and the calls between them, across Python, Java, C#, C++, JavaScript and TypeScript.
+- **Structure:** services, modules, classes and functions, and the calls between them, across Python, Java, C#, C++, JavaScript, TypeScript, Go, Rust and Dart (Flutter).
 - **Connections:** databases, caches, queues, real-time channels, and the external APIs each service calls, named from the hosts, settings and variables their URLs come from.
 - **Cost:** each function's Big-O, including recursion solved with the master theorem. Calls made inside loops are flagged, so N+1 patterns stand out as bottlenecks.
 - **Resilience:** timeouts, retries, fallbacks and circuit breakers found in the code.

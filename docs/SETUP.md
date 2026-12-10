@@ -34,7 +34,9 @@ The tree-sitter grammars are C code compiled through cgo, so the Go toolchain ne
 - **macOS:** the Xcode command-line tools
 - **Windows:** MinGW-w64, for example from [MSYS2](https://www.msys2.org/) (`pacman -S mingw-w64-ucrt-x86_64-gcc`), with its `bin` folder on `PATH`
 
-The first build compiles the six grammars and takes a few minutes. Later builds are cached.
+The first build compiles the nine grammars and takes a few minutes. Later builds are cached. Go deletes build-cache entries it hasn't used for five days, so a build after a break can take that long again.
+
+The Dart grammar comes from [UserNobody14/tree-sitter-dart](https://github.com/UserNobody14/tree-sitter-dart). Its module file names itself `github.com/tree-sitter/tree-sitter-dart`, so `go.mod` maps that path to the repository with a `replace` line. Use `go mod tidy -e` rather than plain `go mod tidy`: the grammar's own test file imports the repository path, which plain `tidy` rejects.
 
 ```bash
 cd scanner

@@ -60,7 +60,7 @@ scanner/                 the Go module github.com/Ensamv4rg/codeblocks/scanner
   cmd/tsdump, irdump     development aids
   internal/lang          file extension → tree-sitter grammar
   internal/discover      finds services and files, parses them in parallel
-  internal/extract       the syntax-tree walker that produces the IR
+  internal/extract       the syntax-tree walker that produces the IR (newlangs.go: Go, Rust and Dart)
   internal/ir            the intermediate representation (files, classes, functions, calls)
   internal/analyze       everything that needs the whole project: calls, links, URLs, costs
   internal/graph         the graph.json types, in Go

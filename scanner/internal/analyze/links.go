@@ -7,6 +7,7 @@ import (
 
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/discover"
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/ir"
+	"github.com/Ensamv4rg/codeblocks/scanner/internal/lang"
 )
 
 // ---- routes ----
@@ -31,6 +32,9 @@ var (
 	springClassRe = regexp.MustCompile(`^@RequestMapping\s*\(\s*(?:value\s*=\s*|path\s*=\s*)?\{?\s*"([^"]*)"`)
 	nestClassRe   = regexp.MustCompile(`^@Controller\s*\(\s*['"]([^'"]*)`)
 	pyPrefixRe    = regexp.MustCompile(`(?:APIRouter|Blueprint)\([^)]*(?:prefix|url_prefix)\s*=\s*["']([^"']+)`)
+	rustRouteRe   = regexp.MustCompile(`^#\[\s*(?:\w+::)*(get|post|put|delete|patch|head)\s*\(\s*"([^"]+)"`)
+	axumRouteRe   = regexp.MustCompile(`\.route\(\s*"([^"]+)"\s*,\s*((?:[\w:]+\(\s*[\w:]+\s*\)\s*\.?\s*)+)\)`)
+	axumHandlerRe = regexp.MustCompile(`\b(get|post|put|delete|patch)\(\s*([\w:]+)\s*\)`)
 	paramSegRe    = regexp.MustCompile(`^(\{.*\}|:.+|<.+>|\$\{.*\}|\*|\d+|\[.+\])$`)
 )
 
@@ -86,18 +90,39 @@ func (p *project) collectRoutes() []*route {
 						method, rpath, ok = strings.ToUpper(m[1]), joinPath(classPrefix, m[2]), true
 					} else if m := nestRe.FindStringSubmatch(d); m != nil {
 						method, rpath, ok = strings.ToUpper(m[1]), joinPath(classPrefix, m[2]), true
+					} else if m := rustRouteRe.FindStringSubmatch(d); m != nil { // actix-web, rocket
+						method, rpath, ok = strings.ToUpper(m[1]), m[2], true
 					}
 					if ok {
 						out = append(out, newRoute(method, rpath, fn, s))
 					}
 				}
 			}
-			// app.post('/checkout', handleCheckout)
+			// app.post('/checkout', handleCheckout), http.HandleFunc("/x", srv.GetOrder)
 			for _, ref := range f.RouteRefs {
 				if fns := p.topFns[f][ref.Handler]; len(fns) > 0 {
 					out = append(out, newRoute(ref.Method, ref.Path, fns[0], s))
 				} else if fns := p.imported(f, ref.Handler); len(fns) > 0 {
 					out = append(out, newRoute(ref.Method, ref.Path, fns[0], s))
+				} else if fns := p.svcFns[s][ref.Handler]; len(fns) == 1 {
+					out = append(out, newRoute(ref.Method, ref.Path, fns[0], s)) // another file of the same package
+				} else if fns := p.byName[s][ref.Handler]; len(fns) == 1 {
+					out = append(out, newRoute(ref.Method, ref.Path, fns[0], s)) // a method value: srv.GetOrder
+				}
+			}
+			// Rust axum: Router::new().route("/items", get(list).post(create))
+			if f.Lang == lang.Rust {
+				for _, m := range axumRouteRe.FindAllStringSubmatch(f.Text, -1) {
+					for _, h := range axumHandlerRe.FindAllStringSubmatch(m[2], -1) {
+						name := h[2][strings.LastIndex(h[2], ":")+1:]
+						fns := p.topFns[f][name]
+						if len(fns) == 0 {
+							fns = p.svcFns[s][name]
+						}
+						if len(fns) > 0 {
+							out = append(out, newRoute(strings.ToUpper(h[1]), m[1], fns[0], s))
+						}
+					}
 				}
 			}
 		}
@@ -166,7 +191,9 @@ type link struct {
 }
 
 var (
-	httpRecvRe   = regexp.MustCompile(`(?i)axios|requests|httpx|http|client|session|api|rest|got|superagent|fetch|ky\b|webclient|aiohttp`)
+	httpRecvRe = regexp.MustCompile(`(?i)axios|requests|httpx|http|client|session|api|(?:^|[^a-z])rest|got|superagent|fetch|ky\b|webclient|aiohttp|dio|reqwest|resty|chopper|ureq|surf`)
+	// RestTemplate, restClient - but not "securestorage", which contains "rest"
+	restRecvRe   = regexp.MustCompile(`(?i)(?:^|[^a-z])rest|resttemplate|restclient`)
 	urlArgRe     = regexp.MustCompile(`(?i)url|uri|endpoint|host|base|address`)
 	cacheRecvRe  = regexp.MustCompile(`(?i)redis|cache|memcache|\brdb\b|\bkv\b`)
 	dbRecvRe     = regexp.MustCompile(`(?i)(^|[^a-z])(cur|cursor|conn|connection|db|database|session|engine|pool|client|knex|sql|cmd|command|jdbc|tx|txn|transaction|em|entitymanager|context|ctx|dbcontext|work|w)\b|cursor|conn|database|dbcontext|jdbctemplate|entitymanager|sqlcommand|prisma|repository|repo$`)
@@ -196,7 +223,12 @@ var dbMethods = set("execute", "executemany", "executescript", "query",
 	"queryForObject", "queryForList", "update", "batchUpdate", "persist", "merge", "createQuery", "createNativeQuery",
 	"scalars", "commit", "flush", "raw", "findOne", "findMany", "findUnique", "findFirst", "createMany",
 	"upsert", "aggregate", "insertOne", "insertMany", "updateOne", "updateMany", "deleteOne", "deleteMany",
-	"find_one", "insert_one", "insert_many", "update_one", "delete_one", "countDocuments", "find")
+	"find_one", "insert_one", "insert_many", "update_one", "delete_one", "countDocuments", "find",
+	// Go database/sql, sqlx, pgx, gorm
+	"Exec", "QueryRow", "QueryRowContext", "QueryContext", "ExecContext", "PrepareContext", "Prepare", "Select", "NamedExec",
+	"Find", "First", "Create", "Save", "Updates", "Delete", "Raw", "Take", "Last", "Pluck",
+	// Dart sqflite
+	"rawQuery", "rawInsert", "rawUpdate", "rawDelete", "insert", "delete")
 
 var dbAlways = set("executeQuery", "executeUpdate", "prepareStatement", "createStatement", "SaveChanges",
 	"SaveChangesAsync", "ToListAsync", "FirstOrDefaultAsync", "SingleOrDefaultAsync", "FindAsync", "AddAsync",
@@ -205,7 +237,7 @@ var dbAlways = set("executeQuery", "executeUpdate", "prepareStatement", "createS
 
 var springDataRe = regexp.MustCompile(`^(save|saveAll|saveAndFlush|find\w*|delete\w*|count\w*|exists\w*|getById|getReferenceById|getOne|flush)$`)
 
-var queueMethods = set("send", "produce", "ProduceAsync", "Produce", "publish", "Publish", "PublishAsync",
+var queueMethods = set("SendMessage", "WriteMessages", "send", "produce", "ProduceAsync", "Produce", "publish", "Publish", "PublishAsync",
 	"basic_publish", "BasicPublish", "sendToQueue", "send_message", "SendMessageAsync", "sendMessage",
 	"send_and_wait", "convertAndSend", "add")
 
@@ -219,6 +251,7 @@ var sdks = []struct{ key, id, name string }{
 	{"s3", "ext:s3", "AWS S3"}, {"boto3", "ext:aws", "AWS"}, {"algolia", "ext:algolia", "Algolia"},
 	{"cloudinary", "ext:cloudinary", "Cloudinary"}, {"supabase", "ext:supabase", "Supabase"},
 	{"auth0", "ext:auth0", "Auth0"}, {"mailchimp", "ext:mailchimp", "Mailchimp"}, {"mapbox", "ext:mapbox", "Mapbox"},
+	{"firestore", "ext:firebase", "Firebase"}, {"onesignal", "ext:onesignal", "OneSignal"},
 }
 
 var knownHosts = map[string]string{
@@ -262,6 +295,10 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 		return &link{kind: linkHTTP, method: method, url: urlFromArg(first, c.Strings), expr: first, hint: first + " " + strings.Join(c.Strings, " ")}
 	}
 
+	// Flutter's BuildContext (context.select, context.read) is UI state, never a database or cache.
+	if recvType == "BuildContext" || (f.File.Lang == lang.Dart && strings.Split(c.Recv, ".")[0] == "context") {
+		return nil
+	}
 	// Cache
 	if c.Recv != "" && cacheRecvRe.MatchString(recv) && cacheOps[lname] {
 		return &link{kind: linkCache}
@@ -289,7 +326,7 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 		return httpLink(strings.ToUpper(lname))
 	case c.Recv != "" && (lname == "request" || lname == "fetch") && httpRecvRe.MatchString(recv) && urlish(c):
 		return httpLink("ANY")
-	case restTemplate[name] || (c.Recv != "" && (name == "put" || name == "delete") && strings.Contains(recv, "rest")):
+	case restTemplate[name] || (c.Recv != "" && (name == "put" || name == "delete") && restRecvRe.MatchString(recv)):
 		m := "ANY"
 		if mm := httpVerbOfRe.FindStringSubmatch(name); mm != nil {
 			m = strings.ToUpper(mm[1])
@@ -313,8 +350,39 @@ func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
 	case strings.Contains(strings.ToLower(recvType), "client") && httpVerbOfRe.MatchString(lname) && len(lname) <= 6 && urlish(c):
 		return httpLink(strings.ToUpper(lname))
 	}
+	// A request built first and sent later: Go http.NewRequest("POST", url, body) then
+	// client.Do(req); Dart http.Request(method, uri) then client.send(request).
+	if ((name == "NewRequest" || name == "NewRequestWithContext") && strings.Contains(recv, "http")) || (name == "Request" && c.Recv == "http") {
+		args, strs := c.Args, c.ArgStrs
+		if name == "NewRequestWithContext" && len(args) > 0 {
+			args, strs = args[1:], strs[min(1, len(strs)):]
+		}
+		if len(args) >= 2 {
+			m := methodFromArg(strings.TrimPrefix(strings.TrimSpace(args[0]), "http.Method"))
+			if m == "" {
+				if v := strings.ToUpper(strings.Trim(strings.TrimPrefix(strings.TrimSpace(args[0]), "http.Method"), "\"'`")); httpVerbOfRe.MatchString(v) && len(v) <= 6 {
+					m = v
+				} else {
+					m = "ANY"
+				}
+			}
+			var s []string
+			if len(strs) > 1 {
+				s = strs[1]
+			}
+			return &link{kind: linkHTTP, method: m, url: urlFromArg(args[1], s), expr: args[1], hint: args[1]}
+		}
+	}
+	// Rust: reqwest::get(url), ureq::get(url)
+	if (c.Recv == "reqwest" || c.Recv == "ureq") && httpVerbOfRe.MatchString(lname) {
+		return httpLink(strings.ToUpper(lname))
+	}
 	// Database
 	switch {
+	case c.Recv == "sqlx" && strings.HasPrefix(lname, "query"): // sqlx::query("..."), sqlx::query!
+		return &link{kind: linkDB}
+	case (lname == "load" || lname == "get_result" || lname == "get_results" || lname == "execute") && len(c.Args) > 0 && strings.Contains(strings.ToLower(c.Args[len(c.Args)-1]), "conn"): // diesel
+		return &link{kind: linkDB}
 	case dbAlways[name]:
 		return &link{kind: linkDB}
 	case strings.Contains(recv, ".objects") || strings.HasPrefix(c.Recv, "prisma."):
@@ -425,6 +493,9 @@ func sdkMatch(key, root, src, recvType string) bool {
 		return true
 	}
 	if t := strings.ToLower(recvType); t != "" && strings.HasPrefix(t, key) && len(key) >= 4 {
+		return true
+	}
+	if len(key) >= 6 && strings.HasPrefix(r, key) { // FirebaseFirestore.instance, OneSignal.shared
 		return true
 	}
 	for _, seg := range sdkSepRe.Split(src, -1) {
@@ -676,9 +747,15 @@ func serviceText(s *discover.Service) string {
 		for _, im := range f.Imports {
 			b.WriteString(" " + im.Source)
 		}
+		// Go: the driver is named where the database is opened, sql.Open("postgres", dsn)
+		for _, m := range sqlOpenRe.FindAllStringSubmatch(f.Text, -1) {
+			b.WriteString(" " + m[1])
+		}
 	}
 	return b.String()
 }
+
+var sqlOpenRe = regexp.MustCompile(`\bsql[x]?\.(?:Open|Connect|MustConnect)\(\s*"(\w+)"`)
 
 func pickFlavor(fl []flavor, texts ...string) *flavor {
 	for _, t := range texts {
