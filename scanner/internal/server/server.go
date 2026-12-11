@@ -159,7 +159,7 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 	viaApp := false
 	if token == "" && sess != nil {
 		token = sess.currentToken()
-		viaApp = true
+		viaApp = sess.access != accessFull
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -441,10 +441,11 @@ func (s *Server) writeNotInstalled(w http.ResponseWriter, owner, name string) {
 		"error": fmt.Sprintf("codeblocks can't see %s/%s. Even if you can read it, the codeblocks GitHub app only sees repositories it's installed on, "+
 			"and it isn't installed on %s's account with this repository. Ask an owner to install it (organisation members can request it), "+
 			"or import with an access token.", owner, name, owner),
-		"code":  "app_not_installed",
-		"owner": owner,
+		"code":       "app_not_installed",
+		"owner":      owner,
+		"fullAccess": s.auth.fullEnabled(), // signing in with full access would reach it
 	}
-	if s.auth.enabled() && s.auth.AppSlug != "" {
+	if s.auth.appEnabled() && s.auth.AppSlug != "" {
 		body["installUrl"] = fmt.Sprintf("%s/apps/%s/installations/new", s.auth.Web, url.PathEscape(s.auth.AppSlug))
 	}
 	writeJSON(w, 404, body)

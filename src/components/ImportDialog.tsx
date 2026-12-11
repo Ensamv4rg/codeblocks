@@ -37,7 +37,7 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
   const [job, setJob] = useState<ScanJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The app isn't installed where the repository lives: where to install or request it.
-  const [installHint, setInstallHint] = useState<{ owner?: string; url?: string } | null>(null);
+  const [installHint, setInstallHint] = useState<{ owner?: string; url?: string; full?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const [config, setConfig] = useState<ServerConfig | null>(null);
@@ -78,10 +78,10 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
       onClose();
     } catch (e) {
       if (!ac.signal.aborted) {
-        const err = e as Error & { code?: string; owner?: string; installUrl?: string };
+        const err = e as Error & { code?: string; owner?: string; installUrl?: string; fullAccess?: boolean };
         setError(err.message);
         if (err.code === 'app_not_installed') {
-          setInstallHint({ owner: err.owner, url: err.installUrl });
+          setInstallHint({ owner: err.owner, url: err.installUrl, full: err.fullAccess });
           setShowToken(true);
         }
       }
@@ -113,12 +113,28 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
           Public repositories are cached per commit.
         </p>
 
-        {config?.githubLogin && !me && (
+        {(config?.githubLogin || config?.githubFullAccess) && !me && (
           <div className="gh-signin">
-            <a className="btn primary gh-btn" href={signInUrl()}>
-              <Icon name="github" /> Sign in with GitHub
-            </a>
-            <span className="muted small">Pick from your repositories, private ones included. No tokens to copy: you choose which repositories codeblocks can read.</span>
+            {config.githubLogin && (
+              <>
+                <a className="btn primary gh-btn" href={signInUrl()}>
+                  <Icon name="github" /> Sign in with GitHub
+                </a>
+                <span className="muted small">Pick from your repositories, private ones included. No tokens to copy: you choose which repositories codeblocks can read, read-only.</span>
+              </>
+            )}
+            {config.githubFullAccess && (
+              <>
+                <a className={`btn ${config.githubLogin ? '' : 'primary'} gh-btn`} href={signInUrl(true)}>
+                  <Icon name="github" /> Sign in with access to all your repositories
+                </a>
+                <span className="muted small">
+                  Also reaches repositories you only collaborate on, with no installs. GitHub has no read-only permission for
+                  private repositories here, so it will ask for <b>read and write</b> access to all of them. codeblocks only
+                  reads, and keeps the token in server memory only.
+                </span>
+              </>
+            )}
           </div>
         )}
         {me && (
@@ -126,7 +142,13 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
             <div className="gh-who">
               {me.avatar && <img src={me.avatar} alt="" width={22} height={22} />}
               <span>Signed in as <b>{me.login}</b></span>
+              <span className="muted small">{me.access === 'full' ? '· all your repositories' : '· chosen repositories'}</span>
               <span className="spacer" />
+              {me.access !== 'full' && config?.githubFullAccess && (
+                <a className="link small" href={signInUrl(true)} title="Sign in again through the OAuth App, which sees every repository you can read">
+                  Full access
+                </a>
+              )}
               <button type="button" className="link small" onClick={() => logout().then(() => { setMe(null); setRepos(null); })}>Sign out</button>
             </div>
             <input
@@ -153,7 +175,7 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
               )}
             </ul>
             {repoError && <div className="form-error">{repoError}</div>}
-            {config?.installUrl && (
+            {config?.installUrl && me.access !== 'full' && (
               <a className="link small" href={config.installUrl} target="_blank" rel="noreferrer">
                 Choose which repositories codeblocks can read ↗
               </a>
@@ -214,6 +236,11 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
         {installHint?.url && (
           <a className="btn small-btn install-hint" href={installHint.url} target="_blank" rel="noreferrer">
             Install codeblocks on {installHint.owner ?? 'the owner'}'s account, or request it ↗
+          </a>
+        )}
+        {installHint?.full && (
+          <a className="btn small-btn install-hint" href={signInUrl(true)}>
+            Or sign in with access to all your repositories (no install needed)
           </a>
         )}
 

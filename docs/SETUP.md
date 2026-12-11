@@ -97,6 +97,7 @@ For development, run `npm run dev` alongside it: Vite proxies `/api` and `/auth`
 |---|---|
 | `GITHUB_TOKEN` | raises GitHub's rate limit for downloads. Give it access to **public repositories only**: anyone using the site can scan whatever it can read. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_SLUG` | turn on **Sign in with GitHub** (see below) |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | optional: turn on **Sign in with access to all your repositories** (see below) |
 | `PUBLIC_URL` | the site's public address, used for the sign-in callback |
 
 The server downloads only source, manifest and config files from GitHub's tarball, and never runs anything from the repository. Graphs of public repositories are cached per commit. Private scans stay in memory for an hour and can only be read by the session that started them.
@@ -127,6 +128,24 @@ A GitHub App's user token only reaches repositories where the app is installed. 
 - **Classic token with the `repo` scope:** needed for another person's personal repository.
 
 Public repositories that the app token can't see are fetched without it.
+
+### Sign in with access to all your repositories (optional)
+
+A second sign-in button can reach every repository a person can read, including ones they only collaborate on, with no installs. It goes through a GitHub **OAuth App** instead of the GitHub App.
+
+**The trade-off:** GitHub's only OAuth permission covering private repositories is `repo`, which also allows writing. The consent screen says so, and so does the button's description. codeblocks only reads, and keeps the token in memory. If the trade-off is acceptable:
+
+1. Create an OAuth App at https://github.com/settings/applications/new:
+   - **Homepage URL:** your site
+   - **Authorization callback URL:** `https://<your site>/auth/github/callback` (the same callback as the GitHub App)
+2. Copy its **Client ID**, and generate a **client secret**.
+3. Add them to `/etc/codeblocks.env`, then run `sudo systemctl restart codeblocks`:
+   ```
+   GITHUB_OAUTH_CLIENT_ID=...
+   GITHUB_OAUTH_CLIENT_SECRET=...
+   ```
+
+Both sign-ins can be on at once. Each session remembers which one it used. Full-access sessions list repositories from `/user/repos` (owned, collaborator and organisation ones) instead of the GitHub App's installations.
 
 ## Deploying
 

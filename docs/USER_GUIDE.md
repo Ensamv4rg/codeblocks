@@ -10,7 +10,8 @@ There are three ways to get a map:
 
 - **Import from GitHub.** Press **Import from GitHub**, type `owner/name` or paste a repository URL (a branch or commit in the URL is used too), and wait for the scan. Public repositories need nothing else.
 - **Sign in with GitHub** in the same dialog to pick from your own repositories, private ones included. codeblocks only sees the repositories you choose to share with it, and only reads them.
-  - **Someone else's private repository:** being able to read it isn't enough. The codeblocks app must be installed on the owner's account or organisation, with that repository selected, and only an owner or admin can install it. The import dialog links to the install page (organisation members can *request* the install there), or you can use an access token instead (below). Public repositories always work.
+  - **Sign in with access to all your repositories**, if the site offers it, reaches every repository you can read, including ones you only collaborate on, with no installs. GitHub asks for read *and write* access to your private repositories for this (it has no read-only option here); codeblocks only reads.
+  - **Someone else's private repository** with the first sign-in: being able to read it isn't enough. The codeblocks app must be installed on the owner's account or organisation, with that repository selected, and only an owner or admin can install it. The import dialog links to the install page (organisation members can *request* the install there), or you can use an access token instead (below). Public repositories always work.
 - **Open a graph.json file** that you made with the command-line scanner, with the **Open** button.
 
 After an import, the address bar holds a link pinned to that commit (`?repo=owner/name&ref=<commit>`). Anyone with the link sees the same map, as long as they can read the repository.

@@ -31,8 +31,8 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error('This deployment has no scan server. Run codeblocks-server to import from GitHub.');
   }
   if (!res.ok) {
-    const b = body as { error?: string; code?: string; owner?: string; installUrl?: string };
-    throw Object.assign(new Error(b.error ?? `HTTP ${res.status}`), { code: b.code, owner: b.owner, installUrl: b.installUrl });
+    const b = body as { error?: string; code?: string; owner?: string; installUrl?: string; fullAccess?: boolean };
+    throw Object.assign(new Error(b.error ?? `HTTP ${res.status}`), { code: b.code, owner: b.owner, installUrl: b.installUrl, fullAccess: b.fullAccess });
   }
   return body as T;
 }
@@ -72,7 +72,10 @@ export async function importRepo(
 // ---- GitHub sign-in ----
 
 export interface ServerConfig {
+  /** Sign in through the GitHub App (chosen repositories, read-only). */
   githubLogin: boolean;
+  /** Sign in through an OAuth App (every repository the user can read). */
+  githubFullAccess?: boolean;
   installUrl?: string;
 }
 
@@ -80,6 +83,8 @@ export interface Me {
   login: string;
   name?: string;
   avatar?: string;
+  /** "app": repositories the GitHub App is installed on; "full": everything the user can read. */
+  access?: 'app' | 'full';
 }
 
 export interface RepoItem {
@@ -114,7 +119,7 @@ export async function logout(): Promise<void> {
   await fetch('auth/logout', { method: 'POST', credentials: 'same-origin' });
 }
 
-export function signInUrl(): string {
+export function signInUrl(full = false): string {
   const back = location.pathname + location.search.replace(/[?&]import=1/, '');
-  return `auth/github/login?return=${encodeURIComponent(back)}`;
+  return `auth/github/login?return=${encodeURIComponent(back)}${full ? '&access=full' : ''}`;
 }

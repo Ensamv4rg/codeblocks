@@ -44,6 +44,8 @@ func main() {
 		Auth: &server.GitHubAuth{
 			ClientID: os.Getenv("GITHUB_CLIENT_ID"), ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
 			AppSlug: os.Getenv("GITHUB_APP_SLUG"), PublicURL: os.Getenv("PUBLIC_URL"),
+			// Optional: an OAuth App for "access to every repository I can read".
+			OAuthClientID: os.Getenv("GITHUB_OAUTH_CLIENT_ID"), OAuthClientSecret: os.Getenv("GITHUB_OAUTH_CLIENT_SECRET"),
 		},
 	}, gh)
 
