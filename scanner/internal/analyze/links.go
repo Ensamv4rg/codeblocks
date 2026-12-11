@@ -634,22 +634,37 @@ func timeoutMs(f *ir.Func, c *ir.Call) int {
 	if m := jsTimeoutRe.FindStringSubmatch(c.AllText); m != nil {
 		return int(atof(m[1]))
 	}
-	if m := tsTimeoutRe.FindStringSubmatch(f.File.Text); m != nil {
-		if m[1] == "Seconds" {
-			return int(atof(m[2]) * 1000)
+	return fileMemo(f.File, "timeout", func() int {
+		if m := tsTimeoutRe.FindStringSubmatch(f.File.Text); m != nil {
+			if m[1] == "Seconds" {
+				return int(atof(m[2]) * 1000)
+			}
+			return int(atof(m[2]))
 		}
-		return int(atof(m[2]))
-	}
-	if m := javaTimeoutRe.FindStringSubmatch(f.File.Text); m != nil {
-		if m[1] == "Seconds" {
-			return int(atof(m[2]) * 1000)
+		if m := javaTimeoutRe.FindStringSubmatch(f.File.Text); m != nil {
+			if m[1] == "Seconds" {
+				return int(atof(m[2]) * 1000)
+			}
+			return int(atof(m[2]))
 		}
-		return int(atof(m[2]))
+		if m := readTimeoutRe.FindStringSubmatch(f.File.Text); m != nil {
+			return int(atof(m[1]))
+		}
+		return 0
+	})
+}
+
+// fileMemo computes a fact about a whole file once per scan.
+func fileMemo(f *ir.File, key string, compute func() int) int {
+	if v, ok := f.Memo[key]; ok {
+		return v
 	}
-	if m := readTimeoutRe.FindStringSubmatch(f.File.Text); m != nil {
-		return int(atof(m[1]))
+	if f.Memo == nil {
+		f.Memo = map[string]int{}
 	}
-	return 0
+	v := compute()
+	f.Memo[key] = v
+	return v
 }
 
 func retries(f *ir.Func, c *ir.Call) int {
@@ -670,18 +685,20 @@ func retries(f *ir.Func, c *ir.Call) int {
 	if m := maxRetriesRe.FindStringSubmatch(c.AllText); m != nil {
 		return int(atof(m[1]))
 	}
-	text := f.File.Text
-	if strings.Contains(text, "Polly") || strings.Contains(text, "Policy") {
-		if m := pollyRe.FindStringSubmatch(text); m != nil {
-			return int(atof(m[1]))
+	return fileMemo(f.File, "retries", func() int {
+		text := f.File.Text
+		if strings.Contains(text, "Polly") || strings.Contains(text, "Policy") {
+			if m := pollyRe.FindStringSubmatch(text); m != nil {
+				return int(atof(m[1]))
+			}
 		}
-	}
-	if strings.Contains(text, "axios-retry") || strings.Contains(text, "axiosRetry") {
-		if m := axiosRetryRe.FindStringSubmatch(text); m != nil {
-			return int(atof(m[1]))
+		if strings.Contains(text, "axios-retry") || strings.Contains(text, "axiosRetry") {
+			if m := axiosRetryRe.FindStringSubmatch(text); m != nil {
+				return int(atof(m[1]))
+			}
 		}
-	}
-	return 0
+		return 0
+	})
 }
 
 var (
@@ -697,7 +714,12 @@ func breaker(f *ir.Func) bool {
 			return true
 		}
 	}
-	return breakerTextRe.MatchString(f.File.Text)
+	return fileMemo(f.File, "breaker", func() int {
+		if breakerTextRe.MatchString(f.File.Text) {
+			return 1
+		}
+		return 0
+	}) == 1
 }
 
 func fallback(f *ir.Func, c *ir.Call) bool {
@@ -740,7 +762,20 @@ var queueFlavors = []flavor{
 }
 
 // serviceText is everything that hints at which infrastructure a service uses.
-func serviceText(s *discover.Service) string {
+// It reads every file once per scan: callers ask for it for each database call.
+func (p *project) serviceText(s *discover.Service) string {
+	if t, ok := p.svcText[s]; ok {
+		return t
+	}
+	if p.svcText == nil {
+		p.svcText = map[*discover.Service]string{}
+	}
+	t := buildServiceText(s)
+	p.svcText[s] = t
+	return t
+}
+
+func buildServiceText(s *discover.Service) string {
 	var b strings.Builder
 	b.WriteString(s.ConfigText)
 	for _, f := range s.Files {
@@ -756,6 +791,20 @@ func serviceText(s *discover.Service) string {
 }
 
 var sqlOpenRe = regexp.MustCompile(`\bsql[x]?\.(?:Open|Connect|MustConnect)\(\s*"(\w+)"`)
+
+// flavorOf picks a service's database or broker flavour once per scan.
+func (p *project) flavorOf(s *discover.Service, kind string, fl []flavor) *flavor {
+	key := kind + "|" + s.Dir
+	if f, ok := p.flavors[key]; ok {
+		return f
+	}
+	if p.flavors == nil {
+		p.flavors = map[string]*flavor{}
+	}
+	f := pickFlavor(fl, p.serviceText(s), p.rootCfg)
+	p.flavors[key] = f
+	return f
+}
 
 func pickFlavor(fl []flavor, texts ...string) *flavor {
 	for _, t := range texts {

@@ -200,6 +200,19 @@ A theme where links are branches. Each link is drawn as bark with the health col
 
 Requests are fireflies, cards are bark slabs with a moss cap, and services are clearings. The twigs are placed along the same curve React Flow draws, seeded by the link's id so a branch keeps its shape, and they're skipped on very large maps to keep the map smooth.
 
+## 17. A large backend: generated code and scan speed
+
+A large C# backend failed to import from GitHub and didn't finish scanning locally even after 20 minutes. Two causes:
+- **Generated code:** most of its size was EF Core migrations, generated files with one enormous method each. Generated code (migrations, model snapshots, designer files, `*.g.cs`, protobuf and Dart codegen) is now skipped.
+- **Repeated whole-text work:** profiling the rest found work that grew with the size of the code:
+  - each database call re-read every file of its service, and re-matched seven regexes, to find the database flavour
+  - each call re-scanned its whole file for timeouts, retries and breakers
+  - model references matched one regex alternating over every model name against every call
+
+  Each fact is now computed once per service or per file, and model names are looked up per identifier.
+
+The scan went from not finishing to seconds, with the same nodes, links and entrypoints. Model references are now deterministic: a word that names two models (`Orders`, the plural of `Order` and a model of its own) credits both, where the old regex picked one arbitrarily. `CODEBLOCKS_PROFILE` writes a CPU profile for the next slow scan.
+
 ## What's next
 
 - **More languages**: Kotlin, Swift, PHP, Ruby. Also service URLs from Kubernetes manifests.

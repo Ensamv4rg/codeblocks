@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"sort"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Ensamv4rg/codeblocks/scanner/internal/analyze"
@@ -43,6 +46,21 @@ func main() {
 		*name = filepath.Base(abs)
 	}
 
+	// CODEBLOCKS_PROFILE=cpu.out writes a CPU profile, after CODEBLOCKS_PROFILE_SECS
+	// seconds (default 60) or at the end, whichever comes first.
+	if out := os.Getenv("CODEBLOCKS_PROFILE"); out != "" {
+		if f, err := os.Create(out); err == nil {
+			pprof.StartCPUProfile(f)
+			secs, _ := strconv.Atoi(os.Getenv("CODEBLOCKS_PROFILE_SECS"))
+			if secs <= 0 {
+				secs = 60
+			}
+			var once sync.Once
+			stop := func() { once.Do(func() { pprof.StopCPUProfile(); f.Close() }) }
+			time.AfterFunc(time.Duration(secs)*time.Second, stop)
+			defer stop()
+		}
+	}
 	start := time.Now()
 	var unreadable []string
 	svcs, rootCfg, err := discover.Scan(root, discover.Options{IncludeTests: *tests, MaxFileBytes: *maxKB * 1024, Unreadable: &unreadable})

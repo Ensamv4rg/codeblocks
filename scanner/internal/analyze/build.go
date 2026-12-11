@@ -284,22 +284,27 @@ func (b *builder) infra(id, name, kind, io string, baseMs float64) string {
 	return id
 }
 
+var (
+	mongoRecvRe = regexp.MustCompile(`(?i)mongo|collection`)
+	redisRe     = regexp.MustCompile(`(?i)redis`)
+	memcacheRe  = regexp.MustCompile(`(?i)memcache`)
+)
+
 func (b *builder) dbNode(s *discover.Service, c *ir.Call) string {
-	if mongo := regexp.MustCompile(`(?i)mongo|collection`).MatchString(c.Recv); mongo {
+	if mongoRecvRe.MatchString(c.Recv) {
 		return b.infra("db:mongodb", "MongoDB", "datastore", "db", 0)
 	}
-	if fl := pickFlavor(dbFlavors, serviceText(s), b.p.rootCfg); fl != nil {
+	if fl := b.p.flavorOf(s, "db", dbFlavors); fl != nil {
 		return b.infra(fl.id, fl.name, "datastore", "db", 0)
 	}
 	return b.infra("db:database", "Database", "datastore", "db", 0)
 }
 
 func (b *builder) cacheNode(s *discover.Service) string {
-	re := regexp.MustCompile(`(?i)redis`)
-	if re.MatchString(serviceText(s)) || re.MatchString(b.p.rootCfg) {
+	if redisRe.MatchString(b.p.serviceText(s)) || redisRe.MatchString(b.p.rootCfg) {
 		return b.infra("cache:redis", "Redis", "datastore", "cache", 0)
 	}
-	if regexp.MustCompile(`(?i)memcache`).MatchString(serviceText(s)) {
+	if memcacheRe.MatchString(b.p.serviceText(s)) {
 		return b.infra("cache:memcached", "Memcached", "datastore", "cache", 0)
 	}
 	return b.infra("cache:cache", "Cache", "datastore", "cache", 0)
@@ -320,7 +325,7 @@ func (b *builder) channelNode(s *discover.Service, topic, fixed string) string {
 	}
 	fl := b.queueFl[s]
 	if fl == nil {
-		fl = pickFlavor(queueFlavors, serviceText(s), b.p.rootCfg)
+		fl = b.p.flavorOf(s, "queue", queueFlavors)
 		if fl == nil {
 			fl = &flavor{id: "queue", name: "Queue"}
 		}

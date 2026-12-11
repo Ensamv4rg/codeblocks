@@ -5,6 +5,10 @@ package ir
 import "github.com/Ensamv4rg/codeblocks/scanner/internal/lang"
 
 type File struct {
+	// Facts about the whole file worked out during analysis (a timeout or breaker
+	// configured anywhere in it), so they're computed once, not per call.
+	Memo map[string]int
+
 	Path    string // absolute
 	Rel     string // relative to the repo root, forward slashes
 	Lang    lang.ID

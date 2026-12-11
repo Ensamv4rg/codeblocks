@@ -33,6 +33,8 @@ type project struct {
 	sections   map[*discover.Service]map[string]string // options class -> config section
 	regs       map[*discover.Service]map[string]map[string]registration
 	typing     map[typingKey]bool // locals being typed (guards against cycles)
+	svcText    map[*discover.Service]string
+	flavors    map[string]*flavor // "db|<service dir>" -> flavour
 }
 
 type callSite struct {

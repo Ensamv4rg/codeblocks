@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -60,6 +61,23 @@ var configFiles = []string{
 	"application.properties", "application.yml", "application.yaml", "appsettings.json", "appsettings.Development.json",
 	"appsettings.Production.json", "settings.py", "config.py", ".env.local.example", "env.example",
 }
+
+// isGenerated: code written by tools, not people - EF Core migrations and model
+// snapshots, designer files, *.g.cs. It doesn't run on requests, and a single
+// migration snapshot can hold thousands of calls that would only slow the scan.
+func isGenerated(rel string) bool {
+	base := filepath.Base(rel)
+	lower := strings.ToLower(base)
+	for _, s := range []string{".designer.cs", ".g.cs", ".g.i.cs", ".generated.cs", "modelsnapshot.cs", ".pb.go", "_pb2.py", ".g.dart", ".freezed.dart"} {
+		if strings.HasSuffix(lower, s) {
+			return true
+		}
+	}
+	// EF Core migrations: Migrations/20240101120000_AddOrders.cs
+	return efMigrationRe.MatchString(base) && strings.Contains(strings.ToLower(filepath.ToSlash(rel)), "migrations/")
+}
+
+var efMigrationRe = regexp.MustCompile(`^\d{14}_\w+\.cs$`)
 
 func isTestFile(rel string) bool {
 	base := strings.ToLower(filepath.Base(rel))
@@ -117,6 +135,9 @@ func Scan(root string, opt Options) ([]*Service, string, error) {
 			}
 		}
 		if lang.ForPath(p) == "" {
+			return nil
+		}
+		if isGenerated(rel) {
 			return nil
 		}
 		if !opt.IncludeTests && isTestFile(rel) {
@@ -299,7 +320,7 @@ func Keep(rel string, size, maxBytes int64, includeTests bool) bool {
 			return size <= maxBytes
 		}
 	}
-	if lang.ForPath(name) == "" || size > maxBytes {
+	if lang.ForPath(name) == "" || size > maxBytes || isGenerated(rel) {
 		return false
 	}
 	return includeTests || !isTestFile(rel)

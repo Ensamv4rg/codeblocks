@@ -96,10 +96,15 @@ type refAgg struct {
 // modelRefs records which functions and models depend on each model.
 func (b *builder) modelRefs() {
 	refs := map[string]*refAgg{}
+	usedBy := map[string]map[string]bool{} // from -> models it refers to
 	add := func(from, to, kind, field string) {
 		if from == "" || to == "" || from == to {
 			return
 		}
+		if usedBy[from] == nil {
+			usedBy[from] = map[string]bool{}
+		}
+		usedBy[from][to] = true
 		k := from + "|" + to + "|" + kind
 		r := refs[k]
 		if r == nil {
@@ -124,25 +129,37 @@ func (b *builder) modelRefs() {
 				modelNames = append(modelNames, strings.TrimPrefix(k, s.Name+"/"))
 			}
 		}
-		var nameRe *regexp.Regexp
-		if len(modelNames) > 0 {
-			quoted := make([]string, len(modelNames))
-			for i, n := range modelNames {
-				quoted[i] = regexp.QuoteMeta(n)
+		// Model names mentioned in some text: Order, Orders, Addresses. A map lookup
+		// per identifier - one regex alternating over hundreds of names is far slower.
+		// A word can name two models: "Orders" can be a model of its own and the plural
+		// of Order (_db.Orders). Nothing in the name says which, so both count.
+		names := map[string][]string{}
+		for _, n := range modelNames {
+			for _, w := range []string{n, n + "s", n + "es"} {
+				names[w] = append(names[w], n)
 			}
-			nameRe = regexp.MustCompile(`\b(` + strings.Join(quoted, "|") + `)(?:e?s)?\b`)
+		}
+		mentions := func(text string) []string {
+			if len(names) == 0 {
+				return nil
+			}
+			var out []string
+			for _, id := range identifiers(text) {
+				out = append(out, names[id]...)
+			}
+			return out
 		}
 
 		for _, f := range s.Files {
 			// Models that contain other models.
 			for _, c := range f.Classes {
 				from := model(c.Name)
-				if from == "" || nameRe == nil {
+				if from == "" {
 					continue
 				}
 				for field, raw := range c.FieldRaw {
-					for _, m := range nameRe.FindAllStringSubmatch(raw, -1) {
-						add(from, model(m[1]), "has", field)
+					for _, n := range mentions(raw) {
+						add(from, model(n), "has", field)
 					}
 				}
 			}
@@ -189,20 +206,12 @@ func (b *builder) modelRefs() {
 					add(from, to, kind, a.Field)
 				}
 				// Queries and other mentions: session.query(Order), Order.objects, _db.Orders, Set<Order>()
-				used := map[string]bool{}
-				for k := range refs {
-					if strings.HasPrefix(k, from+"|") {
-						used[strings.Split(k, "|")[1]] = true
+				for _, c := range fn.Calls {
+					for _, n := range mentions(c.Recv + " " + c.AllText) {
+						add(from, model(n), "uses", "")
 					}
 				}
-				if nameRe != nil {
-					for _, c := range fn.Calls {
-						for _, m := range nameRe.FindAllStringSubmatch(c.Recv+" "+c.AllText, -1) {
-							add(from, model(m[1]), "uses", "")
-							used[model(m[1])] = true
-						}
-					}
-				}
+				used := usedBy[from]
 				// Untyped lambda parameters (t => t.User, lambda o: o.total): if exactly one
 				// model this function works with has that field, it's that model's field.
 				for _, a := range untyped {
@@ -254,6 +263,25 @@ func (b *builder) modelRefs() {
 		return b.g.Refs[i].From < b.g.Refs[j].From
 	})
 	b.stats.Models = len(b.modelID)
+}
+
+// identifiers splits text into the identifiers it contains.
+func identifiers(s string) []string {
+	var out []string
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		word := i < len(s) && (s[i] == '_' || s[i] >= '0' && s[i] <= '9' || s[i] >= 'a' && s[i] <= 'z' || s[i] >= 'A' && s[i] <= 'Z' || s[i] >= 0x80)
+		switch {
+		case word && start < 0:
+			start = i
+		case !word && start >= 0:
+			if s[start] < '0' || s[start] > '9' {
+				out = append(out, s[start:i])
+			}
+			start = -1
+		}
+	}
+	return out
 }
 
 func (b *builder) modelHasField(id, field string) bool {

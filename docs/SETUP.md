@@ -58,7 +58,13 @@ go build -o codeblocks-scan ./cmd/codeblocks-scan
 
 The summary says how many files were read, how many calls were resolved, and what was left out. It also warns about files it couldn't read. OneDrive and iCloud "online-only" files can't be read until they are downloaded ("Always keep on this device").
 
-Set `CODEBLOCKS_TRACE_URLS=1` to print every step of resolving an HTTP call's URL.
+Set `CODEBLOCKS_TRACE_URLS=1` to print every step of resolving an HTTP call's URL. To find out where a slow scan spends its time, set `CODEBLOCKS_PROFILE=cpu.out` (and optionally `CODEBLOCKS_PROFILE_SECS`, default 60). The profile is written after that many seconds, or at the end; read it with `go tool pprof -top -cum codeblocks-scan cpu.out`.
+
+Generated code is skipped:
+- EF Core migrations (`Migrations/20240101120000_X.cs`) and model snapshots
+- `*.Designer.cs`, `*.g.cs`, `*.pb.go`, `*.g.dart`, `*.freezed.dart`
+
+It doesn't run on requests, and one migration snapshot can hold thousands of calls.
 
 ### Development tools
 
