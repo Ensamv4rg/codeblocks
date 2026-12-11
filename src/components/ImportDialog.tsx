@@ -36,6 +36,8 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
   const [showToken, setShowToken] = useState(false);
   const [job, setJob] = useState<ScanJob | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The app isn't installed where the repository lives: where to install or request it.
+  const [installHint, setInstallHint] = useState<{ owner?: string; url?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const [config, setConfig] = useState<ServerConfig | null>(null);
@@ -66,6 +68,7 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
     abort.current = ac;
     setBusy(true);
     setError(null);
+    setInstallHint(null);
     setJob(null);
     try {
       const { graph, job: done } = await importRepo({ repo: r, ref: f, token: t }, setJob, ac.signal);
@@ -74,7 +77,14 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
       shareURL(done);
       onClose();
     } catch (e) {
-      if (!ac.signal.aborted) setError((e as Error).message);
+      if (!ac.signal.aborted) {
+        const err = e as Error & { code?: string; owner?: string; installUrl?: string };
+        setError(err.message);
+        if (err.code === 'app_not_installed') {
+          setInstallHint({ owner: err.owner, url: err.installUrl });
+          setShowToken(true);
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -178,8 +188,10 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
               disabled={busy}
             />
             <span className="muted small">
-              Use a fine-grained token with read-only access to this repository's contents. It is sent once to this
-              server for the download and not stored; the result is kept in memory for an hour and isn't cached.
+              For your own or an organisation's repository, use a fine-grained token with read-only access to its contents.
+              For someone else's personal repository that you're a collaborator on, fine-grained tokens can't reach it: use a
+              classic token with the <code>repo</code> scope. The token is sent once to this server for the download and
+              not stored; the result is kept in memory for an hour and isn't cached.
             </span>
           </label>
         ) : (
@@ -199,6 +211,11 @@ export function ImportDialog({ initialRepo, initialRef, onClose }: { initialRepo
           </div>
         )}
         {error && <div className="form-error">{error}</div>}
+        {installHint?.url && (
+          <a className="btn small-btn install-hint" href={installHint.url} target="_blank" rel="noreferrer">
+            Install codeblocks on {installHint.owner ?? 'the owner'}'s account, or request it ↗
+          </a>
+        )}
 
         <div className="row end">
           <button type="button" className="btn" onClick={() => (busy ? abort.current?.abort() : onClose())}>

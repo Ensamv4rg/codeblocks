@@ -122,6 +122,12 @@ People can sign in and pick from their repositories, private ones included, with
 
 User tokens are kept in server memory only, never written to disk or logs, and refreshed when they expire.
 
+A GitHub App's user token only reaches repositories where the app is installed. A collaborator with read access to someone else's private repository can't import it until an owner installs the app there, with that repository selected. The server then answers with an `app_not_installed` error and the install link, and the dialog offers the token route instead:
+- **Fine-grained token:** works for your own repositories and for organisations that allow them.
+- **Classic token with the `repo` scope:** needed for another person's personal repository.
+
+Public repositories that the app token can't see are fetched without it.
+
 ## Deploying
 
 `deploy/deploy.sh` deploys to an Ubuntu server over SSH. It works from Linux, macOS, and from Windows through Git Bash.

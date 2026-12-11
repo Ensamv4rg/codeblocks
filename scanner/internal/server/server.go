@@ -22,6 +22,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,13 +156,25 @@ func (s *Server) createScan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "cross-site request refused")
 		return
 	}
+	viaApp := false
 	if token == "" && sess != nil {
 		token = sess.currentToken()
+		viaApp = true
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	repo, err := s.gh.Resolve(ctx, owner, name, ref, token)
+	if err != nil && viaApp && notVisible(err) {
+		// The signed-in token only reaches repositories where the codeblocks app is
+		// installed. A public repository is still readable without it.
+		if pub, perr := s.gh.Resolve(ctx, owner, name, ref, ""); perr == nil {
+			repo, err, token = pub, nil, ""
+		} else if notVisible(perr) {
+			s.writeNotInstalled(w, owner, name)
+			return
+		}
+	}
 	if err != nil {
 		writeGitHubErr(w, err)
 		return
@@ -412,6 +425,29 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// notVisible: GitHub answered "not found" or "forbidden" - what it says for a
+// private repository the token can't read.
+func notVisible(err error) bool {
+	var ge *github.Error
+	return errors.As(err, &ge) && (ge.Status == 404 || ge.Status == 403)
+}
+
+// writeNotInstalled explains why a signed-in user can't import a repository they
+// may well be able to read: a GitHub App only sees repositories it's installed on.
+func (s *Server) writeNotInstalled(w http.ResponseWriter, owner, name string) {
+	body := map[string]any{
+		"error": fmt.Sprintf("codeblocks can't see %s/%s. Even if you can read it, the codeblocks GitHub app only sees repositories it's installed on, "+
+			"and it isn't installed on %s's account with this repository. Ask an owner to install it (organisation members can request it), "+
+			"or import with an access token.", owner, name, owner),
+		"code":  "app_not_installed",
+		"owner": owner,
+	}
+	if s.auth.enabled() && s.auth.AppSlug != "" {
+		body["installUrl"] = fmt.Sprintf("%s/apps/%s/installations/new", s.auth.Web, url.PathEscape(s.auth.AppSlug))
+	}
+	writeJSON(w, 404, body)
 }
 
 func writeGitHubErr(w http.ResponseWriter, err error) {

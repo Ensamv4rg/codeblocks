@@ -449,3 +449,4 @@ button.field-chip { cursor: pointer; padding: 2px 7px; }
   .guide-toc { display: none; }
   .guide-body { padding: 22px 20px 48px; }
 }
+.install-hint { align-self: flex-start; text-decoration: none; margin-top: -4px; }

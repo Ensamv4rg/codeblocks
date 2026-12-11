@@ -30,7 +30,10 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
     // A static host without the server answers API calls with HTML.
     throw new Error('This deployment has no scan server. Run codeblocks-server to import from GitHub.');
   }
-  if (!res.ok) throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
+  if (!res.ok) {
+    const b = body as { error?: string; code?: string; owner?: string; installUrl?: string };
+    throw Object.assign(new Error(b.error ?? `HTTP ${res.status}`), { code: b.code, owner: b.owner, installUrl: b.installUrl });
+  }
   return body as T;
 }
 

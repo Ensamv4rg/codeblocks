@@ -251,3 +251,67 @@ func TestBadInput(t *testing.T) {
 		t.Errorf("unknown scan: %d", rec.Code)
 	}
 }
+
+// A signed-in user's GitHub App token only reaches repositories the app is
+// installed on. Another owner's public repository still imports (without the
+// token); a private one explains that the owner must install the app.
+func TestSignedInRepoWithoutInstall(t *testing.T) {
+	archive := tarball(t, []entry{{name: "x/main.py", body: "def f():\n    return 1\n"}})
+	for _, private := range []bool{false, true} {
+		var auth []string
+		var downloads int32
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			a := r.Header.Get("Authorization")
+			auth = append(auth, a)
+			if strings.Contains(a, "app-token") || (private && a == "") {
+				http.Error(w, "not found", 404) // the app isn't installed on acme
+				return
+			}
+			switch r.URL.Path {
+			case "/repos/acme/shop":
+				json.NewEncoder(w).Encode(map[string]any{
+					"full_name": "acme/shop", "name": "shop", "private": private, "default_branch": "main",
+					"owner": map[string]string{"login": "acme"},
+				})
+			case "/repos/acme/shop/commits/main":
+				w.Write([]byte(sha))
+			case "/repos/acme/shop/tarball/" + sha:
+				atomic.AddInt32(&downloads, 1)
+				w.Write(archive)
+			default:
+				http.Error(w, "not found", 404)
+			}
+		}))
+		s, _ := newTestServer(t, gh)
+		s.auth = &GitHubAuth{ClientID: "id", ClientSecret: "secret", AppSlug: "codeblocks-test", PublicURL: "https://cb.example", Web: "https://github.com"}
+		s.sess.m["sid"] = &session{id: "sid", login: "collaborator", token: "app-token", created: time.Now(), seen: time.Now()}
+		h := s.Handler()
+
+		req := httptest.NewRequest("POST", "/api/scans", strings.NewReader(`{"repo":"acme/shop"}`))
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "sid"})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var body map[string]any
+		json.Unmarshal(rec.Body.Bytes(), &body)
+
+		if !private {
+			if rec.Code != 200 && rec.Code != 202 {
+				t.Fatalf("public repository: want it imported without the app token, got %d %v", rec.Code, body)
+			}
+			if j := waitDone(t, h, body["id"].(string)); j.Status != "done" {
+				t.Errorf("public repository: scan %s: %s", j.Status, j.Error)
+			}
+			continue
+		}
+		if rec.Code != 404 || body["code"] != "app_not_installed" || body["owner"] != "acme" {
+			t.Fatalf("private repository: want app_not_installed for acme, got %d %v", rec.Code, body)
+		}
+		if body["installUrl"] != "https://github.com/apps/codeblocks-test/installations/new" {
+			t.Errorf("install link: %v", body["installUrl"])
+		}
+		if downloads != 0 {
+			t.Errorf("nothing should be downloaded")
+		}
+		gh.Close()
+	}
+}
