@@ -128,4 +128,7 @@ type Call struct {
 	Assigns  []string // variables the result is assigned to
 	Parent   *Call    // the call this one is an argument of (its result feeds the parent)
 	Group    string   // calls started together (Promise.all, gather, WhenAll)
+	// Part of a database query built by an outer call (EF Core: .Where(...) in
+	// _db.Orders.Where(...).ToListAsync()): translated to SQL, not run on its own.
+	InQuery bool
 }

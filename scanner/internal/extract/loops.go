@@ -58,6 +58,15 @@ var (
 	backgroundRe = regexp.MustCompile(`(?i)WaitForNextTick|IsCancellationRequested|SafeWait|isInterrupted|stopping|running|alive|\bstop\w*|cancel`)
 	counterRe    = regexp.MustCompile(`\+\+|--|\+=\s*1\b|-=\s*1\b`)
 	compareRe    = regexp.MustCompile(`[<>]=?`)
+
+	// Retry until unique: the set rejected a duplicate (!seen.Add(code)), or an
+	// existence check found a clash. A fresh value almost never clashes, so the
+	// loop runs about once.
+	setRejectRe = regexp.MustCompile(`(?i)^!\s*\(?\s*(await\s+)?[\w.\[\]()]*\b(Add|TryAdd|insert)\s*\(`)
+	clashRe     = regexp.MustCompile(`(?i)(exists?|istaken|taken|duplicate|collision|collides|clash|inuse|notunique)\w*\s*\(|\bin\s+(self\.)?\w*(seen|used|existing|taken|codes|ids)\b`)
+	freshRe     = regexp.MustCompile(`(?i)random|rand\w*\(|generate|uuid|guid|nanoid|token|code|slug|\bid\b`)
+	// Retries: capped by a small fixed limit, not by the size of the data.
+	retryRe = regexp.MustCompile(`(?i)\b\w*(retr(y|ies)|attempts?|tries)\w*\b`)
 )
 
 // loopFactor returns the loop's iteration count as a cost, plus a reason when it can't be bounded.
@@ -112,6 +121,11 @@ func (w *walker) loopFactor(n *ts.Node) (ir.Cost, string) {
 // whileFactor: a loop that runs while cond holds.
 func (w *walker) whileFactor(cond, body string) (ir.Cost, string) {
 	switch {
+	case setRejectRe.MatchString(cond),
+		clashRe.MatchString(cond) && freshRe.MatchString(cond+" "+body):
+		return ir.O1, "" // retry until unique: runs about once
+	case retryRe.MatchString(cond) && compareRe.MatchString(cond):
+		return ir.O1, "" // retry loop: capped by the retry limit
 	case infiniteRe.MatchString(cond):
 		return ir.ON, "infinite loop: runs until something inside breaks out (event loop or polling?)"
 	case halvingRe.MatchString(body) || halvingRe.MatchString(cond):

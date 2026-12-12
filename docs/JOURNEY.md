@@ -213,6 +213,14 @@ A large C# backend failed to import from GitHub and didn't finish scanning local
 
 The scan went from not finishing to seconds, with the same nodes, links and entrypoints. Model references are now deterministic: a word that names two models (say `Orders`, a model of its own and the plural of `Order`) credits both, where the old regex picked one arbitrarily. `CODEBLOCKS_PROFILE` writes a CPU profile for the next slow scan.
 
+## 18. Retries and database queries aren't loops
+
+Ranking a large backend's endpoints by database round trips put a few endpoints far ahead of the rest. Reading the code showed two overestimates:
+- **Retry loops.** Generating a unique code with `do { code = New(); } while (!seen.Add(code))`, or a function that calls itself again when the code already exists, runs about once. The scanner counted each as n iterations, and nested them. Retry-until-unique loops, loops capped by a retry count, and self-calls that pass their own parameters unchanged now count once.
+- **EF Core LINQ.** `_db.Orders.Where(...).SelectMany(o => o.Lines.Where(...)).GroupBy(...).ToListAsync()` is one SQL query, but its lambdas counted as loops and an inner `.Select` as a second database call. Calls inside a query chain are now part of that query.
+
+Rescanning, the top endpoints' counts fell several-fold, and what remained matched the code: one query per item where the code really loops. Real N+1 sites were all kept; the ones that disappeared were single queries with nested projections. Many functions dropped to O(1), mostly queries whose `OrderBy` and `Sum` run in the database.
+
 ## What's next
 
 - **More languages**: Kotlin, Swift, PHP, Ruby. Also service URLs from Kubernetes manifests.

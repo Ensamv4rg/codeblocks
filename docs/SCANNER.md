@@ -92,7 +92,10 @@ A `spec` lists which tree-sitter node kinds play each role in a language: class,
 | `visitLoop` | Walks a loop body with the context's multiplier multiplied by the loop's factor, so a call inside two nested loops over collections has multiplier O(n²). |
 | `loopFactor` | The cost of one loop. Iterating a collection is O(n). A literal or constant range (`range(10)`, `i < 3`, `i < MAX`) is O(1). A counter that halves or doubles (`i /= 2`, `i <<= 1`) is O(log n). `while True` and loops until something converges are unknown (`?`), with a reason. A background loop (`while (!token.IsCancellationRequested)`, `WaitForNextTickAsync`) is labelled as such. |
 | `constantConjunct` | `i < n && i < 10` is bounded by the constant. |
-| `iterableFactor` | What a `for x in <expr>` iterates: a literal list is O(1), anything else O(n). Callbacks passed to `map`, `filter`, `forEach`, LINQ and streams count as loops too. |
+| `iterableFactor` | What a `for x in <expr>` iterates: a literal list is O(1), anything else O(n). Callbacks passed to `map`, `filter`, `forEach`, LINQ and streams count as loops too, except inside a database query (below). |
+| `whileFactor` | Retry loops run about once, so they're O(1): retry until unique (`while (!seen.Add(code))`, `while (await CodeExists(code))` around a freshly generated value) and loops capped by a retry count (`while (attempts < MaxRetries)`). |
+
+**Database queries aren't loops.** In C#, a call that builds or runs an EF Core query starts a query: one on the `DbContext` (`_db.Orders`), on a `DbSet` or `IQueryable` variable, after a queryable method (`Set<T>()`, `AsNoTracking()`, `Include(...)`, `ListAll()`), or ending in an EF async terminal (`ToListAsync`, `SumAsync`, `ExecuteUpdateAsync`...). The rest of its chain and every lambda in it, nested ones included, is translated to SQL. Those calls are marked `InQuery`: they get no loop multiplier and no library cost, and they aren't links of their own, so `_db.Orders.Where(...).GroupBy(...).Select(...).ToListAsync()` is one database call at O(1). In-memory LINQ (`list.Where(...).ToList()`) is still a loop.
 
 ### `newlangs.go`: Go, Rust and Dart
 
@@ -302,6 +305,8 @@ Each function's own work (`ownCost`) is the most expensive of:
 
 Recursive calls in different `return` statements are alternatives, so only one of them counts.
 
+A function that calls itself under a condition with exactly its own parameters (`if (await Exists(code)) return await NewCode(prefix)`) is a retry, not recursion over the data: its input doesn't shrink, so it only runs again when an outside check fails. Its cost is its own body (`retriesItself`).
+
 `applyCosts` writes the result into each function node. It also writes the **inclusive** cost (the function together with everything it calls) into the description. A function's own I/O is CPU: the time it spends waiting on databases or other services comes from its links, which the simulator adds up.
 
 ### i. Finishing links: `build.go`, `finishEdges`
@@ -389,6 +394,7 @@ The Go types of `graph.json`: `Graph`, `Node`, `Edge`, `Step`, `Ref`, `Field`, `
 | `steps/` | step dependencies and parallel groups in several languages |
 | `factory/` | calls through a factory and through interfaces, DI registrations per environment, options sections, primary constructors, Cloudinary |
 | `newlangs/` | a Go API, a Rust worker and a Flutter app that calls the Go API: implicit interfaces, routes in each framework, sqlx, reqwest, Dio, env-based URLs, Flutter entrypoints, and recursion in Go and Rust |
+| `retries/` | retry loops and retry recursion (O(1)), EF Core query chains with nested lambdas (one call), a query finished later, a real N+1 and in-memory LINQ |
 | `entries/` | every kind of entrypoint: a MAUI page, a React Native screen, Spring `@Scheduled` and a Kafka listener, Hangfire, a background service, a SignalR hub, Python `schedule` and `__main__` |
 
 `internal/server` and `internal/github` have their own tests for the API, sign-in and safe tarball extraction.

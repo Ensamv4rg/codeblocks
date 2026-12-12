@@ -72,8 +72,8 @@ func ownCost(f *ir.Func, selfCalls []*ir.Call, external map[*ir.Call]bool) (ir.C
 		local = ir.Max(local, l)
 	}
 	for _, c := range f.Calls {
-		if external[c] {
-			continue
+		if external[c] || c.InQuery {
+			continue // a query part runs in the database, not here
 		}
 		if pyBuiltins[c.Name] && (f.File.Lang != "python" || c.Recv != "") {
 			continue // set(), map(), list()... mean something else outside Python builtins
@@ -86,10 +86,28 @@ func ownCost(f *ir.Func, selfCalls []*ir.Call, external map[*ir.Call]bool) (ir.C
 	if len(f.Unknown) > 0 {
 		unknown = f.Unknown[0]
 	}
-	if len(selfCalls) == 0 {
+	if len(selfCalls) == 0 || retriesItself(f, selfCalls) {
 		return local, unknown
 	}
 	return recurrence(local, selfCalls, unknown)
+}
+
+// retriesItself: every self-call is conditional and passes the function's own
+// parameters unchanged (if (await Exists(code)) return await Generate(dto)).
+// The input doesn't shrink, so it only runs again when an outside check fails:
+// a retry, which runs about once, not recursion over the data.
+func retriesItself(f *ir.Func, sites []*ir.Call) bool {
+	for _, s := range sites {
+		if !s.Conditional || !s.Mult.IsConst() || len(s.Args) != len(f.Params) {
+			return false
+		}
+		for i, a := range s.Args {
+			if strings.TrimSpace(a) != f.Params[i] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // recurrence solves T(n) = a·T(shrink(n)) + f(n) for a function that calls itself.

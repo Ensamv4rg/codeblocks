@@ -685,3 +685,53 @@ func TestGoRustDart(t *testing.T) {
 		}
 	}
 }
+
+// Retry-until-unique loops and self-calls run about once, and an EF Core query
+// (its chain and its lambdas) is one database call, not loops.
+func TestRetriesAndQueries(t *testing.T) {
+	g := scan(t, "../../testdata/retries")
+	cost := map[string]string{
+		"CouponService.NewCode":       "O(1)", // if (exists) return NewCode(prefix)
+		"CouponService.UniqueInBatch": "O(1)", // do { } while (!taken.Add(code))
+		"CouponService.SaveWithRetry": "O(1)", // while (attempts < MaxRetries)
+		"CouponService.Batch":         "O(n)", // the for loop is real
+		"CouponService.Totals":        "O(1)", // one GROUP BY query
+		"CouponService.Sold":          "O(1)", // a query finished later
+		"CouponService.OneByOne":      "O(n)", // real N+1
+		"CouponService.Sum":           "O(n)", // in-memory LINQ
+	}
+	for id, want := range cost {
+		if got := nodeBySuffix(t, g, id).Cost.Complexity; got != want {
+			t.Errorf("%s: complexity %s, want %s", id, got, want)
+		}
+	}
+	db := map[string]int{}
+	loops := map[string]string{}
+	for _, e := range g.Edges {
+		if n := nodeByID(g, e.To); n != nil && n.Kind == "datastore" {
+			from := e.From[strings.LastIndex(e.From, ".")+1:]
+			db[from] += max(1, e.CallsPerRequest)
+			loops[from] = e.CallsComplexity
+		}
+	}
+	for fn, want := range map[string]int{"Totals": 1, "Sold": 1, "CodeExists": 1, "OneByOne": 1} {
+		if db[fn] != want {
+			t.Errorf("%s: %d database calls, want %d", fn, db[fn], want)
+		}
+	}
+	if loops["OneByOne"] != "O(n)" || loops["Totals"] != "" {
+		t.Errorf("loops around queries: OneByOne %q (want O(n)), Totals %q (want none)", loops["OneByOne"], loops["Totals"])
+	}
+	if e := findEdge(g, "CouponService.Batch", "CouponService.UniqueInBatch"); e == nil || e.CallsComplexity != "O(n)" {
+		t.Errorf("Batch -> UniqueInBatch should be called O(n) times: %+v", e)
+	}
+}
+
+func nodeByID(g *graph.Graph, id string) *graph.Node {
+	for _, n := range g.Nodes {
+		if n.ID == id {
+			return n
+		}
+	}
+	return nil
+}

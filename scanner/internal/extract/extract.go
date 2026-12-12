@@ -52,6 +52,7 @@ type ctx struct {
 	condUses []string // variables in the enclosing branch conditions
 	outer    *ir.Call // the call whose arguments we're in
 	group    string   // inside Promise.all / gather / WhenAll
+	sql      bool     // inside a query the database runs (EF Core LINQ): not loops, not calls
 }
 
 func (w *walker) text(n *ts.Node) string {
@@ -887,12 +888,15 @@ func (w *walker) visitCall(n *ts.Node, c ctx) {
 	}
 
 	inner := w.emitCall(n, name, recv, args, argNodes, c)
-	// Walk the callee (for chained calls) and the arguments.
+	// Walk the callee (for chained calls) and the arguments. The rest of a
+	// query's chain belongs to the same query.
+	chain := c
+	chain.sql = inner.sql
 	if fn := n.ChildByFieldName("function"); fn != nil {
-		w.visit(fn, c)
+		w.visit(fn, chain)
 	}
 	if obj := n.ChildByFieldName("object"); obj != nil {
-		w.visit(obj, c)
+		w.visit(obj, chain)
 	}
 	if args != nil && w.sp.compr[args.Kind()] { // Python: sum(x for x in xs)
 		w.visit(args, inner)
@@ -922,6 +926,7 @@ func (w *walker) emitCall(n *ts.Node, name, recv string, args *ts.Node, argNodes
 			Assigns:     c.assignTo,
 			Parent:      c.outer,
 			Group:       c.group,
+			InQuery:     c.sql,
 		}
 		for _, a := range argNodes {
 			call.Args = append(call.Args, w.text(a))
@@ -946,7 +951,10 @@ func (w *walker) emitCall(n *ts.Node, name, recv string, args *ts.Node, argNodes
 			inner.group = fmt.Sprintf("g%d", line(n)*1000+int(n.StartPosition().Column))
 		}
 	}
-	if f, ok := iterMethods[name]; ok && c.fn != nil {
+	if !c.sql && w.startsQuery(name, recv, c) {
+		inner.sql = true
+	}
+	if f, ok := iterMethods[name]; ok && c.fn != nil && !inner.sql {
 		for _, a := range argNodes {
 			if w.sp.lambda[a.Kind()] || containsKind(a, w.sp.lambda) {
 				inner.mult = c.mult.Mul(f)
@@ -956,6 +964,36 @@ func (w *walker) emitCall(n *ts.Node, name, recv string, args *ts.Node, argNodes
 		}
 	}
 	return inner
+}
+
+// EF Core: these exist only on IQueryable, so the chain they end is a database query.
+var efTerminals = set{}
+
+func init() {
+	for _, n := range []string{"ToListAsync", "ToArrayAsync", "ToDictionaryAsync", "ToHashSetAsync", "FirstOrDefaultAsync", "FirstAsync", "SingleOrDefaultAsync", "SingleAsync", "LastOrDefaultAsync", "LastAsync", "AnyAsync", "AllAsync", "CountAsync", "LongCountAsync", "SumAsync", "AverageAsync", "MinAsync", "MaxAsync", "ContainsAsync", "ExecuteUpdateAsync", "ExecuteDeleteAsync", "ExecuteUpdate", "ExecuteDelete", "LoadAsync", "ForEachAsync", "AsAsyncEnumerable"} {
+		efTerminals[n] = true
+	}
+}
+
+// A receiver that is a query: the DbContext (_db.Orders), a DbSet, or a chain that
+// went through a queryable method (Set<T>(), AsNoTracking(), Include(...), ListAll()).
+var efRootRe = regexp.MustCompile(`^_?(db|context|dbContext|ctx|dataContext|appDb|appDbContext)\b|\b(Set<[^>]*>\(|AsNoTracking\w*\(|AsQueryable\(|AsSplitQuery\(|AsTracking\(|Include\(|ThenInclude\(|IgnoreQueryFilters\(|FromSql\w*\(|ListAll\w*(<[^>]*>)?\(|Query<[^>]*>\()`)
+
+// startsQuery: a C# call that builds or runs an EF Core query. Everything inside
+// it (the rest of the chain and its lambdas) is translated to SQL.
+func (w *walker) startsQuery(name, recv string, c ctx) bool {
+	if w.f.Lang != lang.CSharp || c.fn == nil {
+		return false
+	}
+	if efTerminals[name] || efRootRe.MatchString(recv) {
+		return true
+	}
+	root := recv
+	if i := strings.IndexAny(root, ".([<"); i >= 0 {
+		root = root[:i]
+	}
+	t := c.fn.Vars[root]
+	return strings.Contains(t, "IQueryable") || strings.Contains(t, "DbSet") || strings.Contains(t, "IOrderedQueryable")
 }
 
 // containsKind: a node of one of the kinds directly inside n (Dart wraps arguments).

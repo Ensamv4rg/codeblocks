@@ -284,6 +284,9 @@ func urlish(c *ir.Call) bool {
 // classify recognises calls to the outside world. It is only used for calls
 // that did not resolve to a function in the project.
 func (p *project) classify(f *ir.Func, c *ir.Call, recvType string) *link {
+	if c.InQuery {
+		return nil // part of a query an outer call runs (EF Core LINQ)
+	}
 	recv := strings.ToLower(c.Recv + " " + recvType)
 	name := c.Name
 	lname := strings.ToLower(name)
