@@ -19,8 +19,48 @@ var (
 	modelMarkRe = regexp.MustCompile(`(?i)@(entity|table|document|embeddable|data|dataclass|value|record)\b|\[\s*(table|keyless|owned)\b|` +
 		`\b(basemodel|sqlmodel|declarativebase|declarative_base|typeddict|namedtuple|schema|document|entity|record)\b|models\.model\b|^model$|^base$`)
 	modelNameRe = regexp.MustCompile(`(Dto|DTO|Model|Entity|Request|Response|Record|Payload|Schema|Vm|ViewModel|Options|Settings|Command|Event|Message)$`)
-	trivialRe   = regexp.MustCompile(`^(__init__|__repr__|__str__|__eq__|__hash__|constructor|toString|equals|hashCode|ToString|Equals|GetHashCode|get\w*|set\w*|is\w*|Get\w*|Set\w*)$`)
+	trivialRe   = regexp.MustCompile(`^(__init__|__repr__|__str__|__eq__|__hash__|constructor|toString|equals|hashCode|ToString|Equals|GetHashCode)$`)
+	accessorRe  = regexp.MustCompile(`^(get|set|is|Get|Set|Is)[A-Z_]?\w*$`)
+	// A field holding something the class uses rather than data it carries:
+	// IOrderService, ILogger<T>, OrderRepository, HttpClient, DbContext...
+	depTypeRe = regexp.MustCompile(`^I[A-Z]\w*|(Service|Repository|Repo|Client|Logger|Mapper|Context|Factory|Provider|Manager|Handler|Gateway|Cache|Publisher|Sender|Bus|Hub|Store)(<.*>)?$`)
+	// Interfaces that hold data, not collaborators: IEnumerable<Order>, IFormFile...
+	dataInterfaceRe = regexp.MustCompile(`^I(Enumerable|AsyncEnumerable|List|Collection|ReadOnly\w*|Dictionary|Set|Queryable|Grouping|FormFile|FormFileCollection|PAddress)\b`)
 )
+
+// trivialMethod: methods that don't make a class "code": constructors, equality,
+// and accessors (getName(), isEmpty()) that call nothing. A method named
+// GetAccount that calls a service, or handles a route, is real behaviour.
+func trivialMethod(fn *ir.Func) bool {
+	if trivialRe.MatchString(fn.Name) {
+		return true
+	}
+	if !accessorRe.MatchString(fn.Name) || fn.RoutePath != "" {
+		return false
+	}
+	for _, d := range fn.Decorators {
+		if strings.HasPrefix(strings.TrimLeft(d, "@["), "Http") || strings.Contains(d, "Mapping") {
+			return false
+		}
+	}
+	return len(fn.Calls) == 0
+}
+
+// mostlyDependencies: a class whose fields are mostly injected collaborators is
+// code wired to services (a controller, a service), not data.
+func mostlyDependencies(c *ir.Class) bool {
+	deps, total := 0, 0
+	for name, t := range c.Fields {
+		if raw := c.FieldRaw[name]; raw != "" {
+			t = raw
+		}
+		total++
+		if t = strings.TrimSpace(t); depTypeRe.MatchString(t) && !dataInterfaceRe.MatchString(t) {
+			deps++
+		}
+	}
+	return total > 0 && deps*2 >= total
+}
 
 func modelKey(s *discover.Service, name string) string { return s.Name + "/" + name }
 
@@ -45,9 +85,12 @@ func (b *builder) isModel(f *ir.File, c *ir.Class) bool {
 	if c.Interface && (f.Lang == lang.TypeScript) {
 		return true // interface Order { id: string; total: number }
 	}
+	if mostlyDependencies(c) {
+		return false
+	}
 	methods := 0
 	for _, fn := range f.Funcs {
-		if fn.Class == c.Name && !trivialRe.MatchString(fn.Name) && fn.Name != c.Name {
+		if fn.Class == c.Name && !trivialMethod(fn) && fn.Name != c.Name {
 			methods++
 		}
 	}

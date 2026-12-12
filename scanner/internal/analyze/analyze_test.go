@@ -735,3 +735,31 @@ func nodeByID(g *graph.Graph, id string) *graph.Node {
 	}
 	return nil
 }
+
+// Controllers and services hold injected dependencies and have methods named
+// Get...: they are code, not data models. Entities, DTOs and Java beans stay models.
+func TestModelsVsCode(t *testing.T) {
+	g := scan(t, "../../testdata/models-vs-code")
+	// A file and its class can share a name: any node of that name being a model counts.
+	kindOf := func(name string) string {
+		kind := ""
+		for _, n := range g.Nodes {
+			if n.Name == name && n.Kind != "function" && kind != "model" {
+				kind = n.Kind
+			}
+		}
+		return kind
+	}
+	for name, model := range map[string]bool{
+		"AccountsController": false,
+		"DashboardService":   false,
+		"Account":            true,
+		"AccountDto":         true,
+		"Customer":           true,
+		"PagedResult":        true,
+	} {
+		if got := kindOf(name) == "model"; got != model {
+			t.Errorf("%s: model = %v (kind %q), want %v", name, got, kindOf(name), model)
+		}
+	}
+}

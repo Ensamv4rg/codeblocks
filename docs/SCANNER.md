@@ -329,8 +329,10 @@ The result is each function's `steps: [{ to, after, group, conditional }]`. It i
 `isModel` decides whether a class is mostly data:
 - entity, table and record markers (`@Entity`, `[Table]`, `@dataclass`, pydantic `BaseModel`, SQLModel, Django `models.Model`)
 - names like `OrderDto` or `CreateUserRequest`
-- classes with fields and only trivial methods (getters, setters, `ToString`)
+- classes with fields and only trivial methods (`ToString`, equality, and accessors such as `getName()` or `isEmpty()` that call nothing; a `GetAccount` that calls a service or handles a route is behaviour)
 - TypeScript interfaces
+
+A class whose fields are mostly injected collaborators (`IOrderService`, `ILogger<T>`, a repository, a client, a `DbContext`) is code wired to services, a controller or a service, not data, unless it carries an explicit model marker. Collection and upload interfaces (`IEnumerable<T>`, `IFormFile`) count as data.
 
 Models get their fields in order (`fieldsOf`). `modelRefs` then records which functions:
 - **read**, **write** or **create** each field
@@ -394,6 +396,7 @@ The Go types of `graph.json`: `Graph`, `Node`, `Edge`, `Step`, `Ref`, `Field`, `
 | `steps/` | step dependencies and parallel groups in several languages |
 | `factory/` | calls through a factory and through interfaces, DI registrations per environment, options sections, primary constructors, Cloudinary |
 | `newlangs/` | a Go API, a Rust worker and a Flutter app that calls the Go API: implicit interfaces, routes in each framework, sqlx, reqwest, Dio, env-based URLs, Flutter entrypoints, and recursion in Go and Rust |
+| `models-vs-code/` | controllers and services with `Get…` methods and injected fields (not models) next to an entity with behaviour, DTOs, a paged result and a Java bean (models) |
 | `retries/` | retry loops and retry recursion (O(1)), EF Core query chains with nested lambdas (one call), a query finished later, a real N+1 and in-memory LINQ |
 | `entries/` | every kind of entrypoint: a MAUI page, a React Native screen, Spring `@Scheduled` and a Kafka listener, Hangfire, a background service, a SignalR hub, Python `schedule` and `__main__` |
 
