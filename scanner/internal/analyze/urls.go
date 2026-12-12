@@ -33,7 +33,7 @@ func named(sym string, r urlTarget) urlTarget {
 	if r.found() || r.symbol != "" {
 		return r
 	}
-	return urlTarget{symbol: sym, relative: r.relative} // Paths.login = '/Auth/Login' is still a path
+	return urlTarget{symbol: sym, relative: r.relative} // Paths.login = '/auth/login' is still a path
 }
 
 var (

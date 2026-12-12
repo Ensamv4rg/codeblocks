@@ -171,7 +171,7 @@ Two findings on real projects:
 
 ## 15. Go, Rust and Dart
 
-The Flutter app scanned as empty, so Dart support came first, with Go and Rust alongside.
+A Flutter app scanned as empty, so Dart support came first, with Go and Rust alongside.
 
 **What didn't fit the generic walker:**
 - **Go** declares methods outside their type, with a receiver.
@@ -179,13 +179,13 @@ The Flutter app scanned as empty, so Dart support came first, with Go and Rust a
 - **Rust** puts methods in `impl` blocks, its attributes are siblings of the function, and macros like `sqlx::query!` are calls.
 - **Dart** is the most unusual: a method's body is a sibling of its signature, and there are no call nodes at all. `api.items()` is an expression followed by selectors, so calls are rebuilt from those chains.
 
-**Testing on the real Flutter app** found more:
-- **Wrapper detection:** its API client sends `http.Request(method, _uri(path))` through `client.send`, the same built-then-sent pattern as Go's `NewRequest` and `Do`. Recognising it found the wrapper chain.
-- **Path constants:** each `Paths.login` constant had become its own "service". A relative path names an endpoint, not a service; now the client's base address names the service. That address was followed through the constructor to `String.fromEnvironment('API_BASE_URL', defaultValue: ...)`, so all API calls reach `api.example.com`.
+**Testing on a real Flutter app** found more:
+- **Wrapper detection:** an API client that builds an `http.Request(method, uri)` and sends it later with `client.send` follows the same built-then-sent pattern as Go's `NewRequest` and `Do`. Recognising it found the wrapper chain.
+- **Path constants:** each path constant had become its own "service". A relative path names an endpoint, not a service; now the client's base address names the service, followed through the constructor to `String.fromEnvironment(...)` and its default value.
 - **False matches:** `context.select(...)` looked like a database call (a receiver named `context` is EF Core's `DbContext` in C#), and `FlutterSecureStorage.delete` looked like a REST call because "securestorage" contains "rest". Both are fixed.
 - **Double counting:** a widget's `build` no longer counts as an entrypoint when it only reaches the API through a handler that's already one.
 
-Rescanning the other projects found two new, correct links: an SQLite store's queries, and the mobile client's token refresh matched to the backend route.
+Rescanning other projects found two new, correct links: an SQLite store's queries, and a mobile client's call matched to its backend's route.
 
 ## 16. The Forest theme
 
@@ -203,7 +203,7 @@ Requests are fireflies, cards are bark slabs with a moss cap, and services are c
 ## 17. A large backend: generated code and scan speed
 
 A large C# backend failed to import from GitHub and didn't finish scanning locally even after 20 minutes. Two causes:
-- **Generated code:** most of its size was EF Core migrations, generated files with one enormous method each. Generated code (migrations, model snapshots, designer files, `*.g.cs`, protobuf and Dart codegen) is now skipped.
+- **Generated code:** most of its size was EF Core migrations, each with one enormous generated method. Generated code (migrations, model snapshots, designer files, `*.g.cs`, protobuf and Dart codegen) is now skipped.
 - **Repeated whole-text work:** profiling the rest found work that grew with the size of the code:
   - each database call re-read every file of its service, and re-matched seven regexes, to find the database flavour
   - each call re-scanned its whole file for timeouts, retries and breakers
@@ -211,7 +211,7 @@ A large C# backend failed to import from GitHub and didn't finish scanning local
 
   Each fact is now computed once per service or per file, and model names are looked up per identifier.
 
-The scan went from not finishing to seconds, with the same nodes, links and entrypoints. Model references are now deterministic: a word that names two models (`Orders`, the plural of `Order` and a model of its own) credits both, where the old regex picked one arbitrarily. `CODEBLOCKS_PROFILE` writes a CPU profile for the next slow scan.
+The scan went from not finishing to seconds, with the same nodes, links and entrypoints. Model references are now deterministic: a word that names two models (say `Orders`, a model of its own and the plural of `Order`) credits both, where the old regex picked one arbitrarily. `CODEBLOCKS_PROFILE` writes a CPU profile for the next slow scan.
 
 ## What's next
 
