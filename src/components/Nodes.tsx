@@ -7,6 +7,7 @@ import type { NodeKind } from '../model/types';
 
 export const KIND_LABEL: Record<NodeKind, string> = {
   service: 'service',
+  folder: 'folder',
   module: 'module',
   class: 'class',
   function: 'fn',

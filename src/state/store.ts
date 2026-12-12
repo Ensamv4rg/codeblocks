@@ -29,6 +29,15 @@ function loadAppearance(): Appearance {
 
 export type Selection = { type: 'node' | 'edge'; id: string } | null;
 
+/** Where the user was: what the map focused on and what was selected. */
+export interface NavPoint {
+  focus: string[];
+  scope: FocusScope;
+  selection: Selection;
+}
+
+export type ExplorerTab = 'flows' | 'hotspots' | 'traffic';
+
 export interface HistoryPoint {
   t: number;
   entries: { latencyMs: number; success: number }[];
@@ -74,7 +83,7 @@ interface AppState {
 
   loadGraph(graph: CodeGraph): void;
   toggleExpand(id: string): void;
-  setLevel(level: number): void;
+  setLevel(level: number, throughFolders?: boolean): void;
   /** scope: a FocusScope, or true/false for with/without direct neighbours. */
   setFocus(terms: string[], scope?: FocusScope | boolean): void;
   setImpact(model: string | null, fields?: string[]): void;
@@ -99,9 +108,38 @@ interface AppState {
   setAppearance(a: Partial<Appearance>): void;
   setFx(fx: 'full' | 'lite' | 'off'): void;
   applySnapshot(s: Snapshot): void;
+
+  /** Back/forward through focus and selection. */
+  navBack: NavPoint[];
+  navForward: NavPoint[];
+  /** Goes somewhere new, remembering where the user was. */
+  navigate(focus: string[], scope?: FocusScope, selection?: Selection): void;
+  goBack(): void;
+  goForward(): void;
+  /** The left-hand explorer: null = closed. */
+  explorer: ExplorerTab | null;
+  setExplorer(tab: ExplorerTab | null): void;
+  /** Replaces several entrypoints' changes at once (traffic mix). */
+  setEntries(patches: Record<string, (Partial<Entrypoint> & { added?: boolean }) | null>): void;
 }
 
+const NAV_LIMIT = 60;
+const sameNav = (a: NavPoint, b: NavPoint) =>
+  a.scope === b.scope && a.focus.join('\n') === b.focus.join('\n') && a.selection?.id === b.selection?.id && a.selection?.type === b.selection?.type;
+
 const HISTORY_LEN = 150;
+const EXPLORER_KEY = 'codeblocks.explorer';
+function loadExplorer(): ExplorerTab | null {
+  try {
+    const v = localStorage.getItem(EXPLORER_KEY);
+    if (v === 'flows' || v === 'hotspots' || v === 'traffic') return v;
+    if (v === '') return null;
+  } catch {
+    /* no storage: fall through */
+  }
+  // First visit: open on wide screens, where it fits beside the map.
+  return typeof window !== 'undefined' && window.innerWidth >= 1280 ? 'flows' : null;
+}
 export const IMPACT_TERM = '@impact';
 
 const worker = new Worker(new URL('../sim/worker.ts', import.meta.url), { type: 'module' });
@@ -193,6 +231,7 @@ export const useApp = create<AppState>((set, get) => {
       const expanded = tree.expandedForLevel(1);
       const baseParams = { ...DEFAULT_PARAMS, ...(graph.defaults ?? {}) };
       set({
+        navBack: [], navForward: [],
         graph, sourceGraph: source, entryEdits, tree, expanded, selection: null, params: baseParams, baseParams, focus: [], allowed: null, impact: null,
         nodeOverrides: {}, edgeOverrides: {}, snapshot: null, history: [], activeScenario: null,
         ...derive(tree, expanded, null, null, get().showModels, null),
@@ -240,9 +279,9 @@ export const useApp = create<AppState>((set, get) => {
       set({ showModels, ...derive(tree, expanded, snapshot, get().allowed, showModels) });
     },
 
-    setLevel(level) {
+    setLevel(level, throughFolders) {
       const { tree, snapshot } = get();
-      const expanded = tree.expandedForLevel(level);
+      const expanded = tree.expandedForLevel(level, throughFolders);
       set({ expanded, ...derive(tree, expanded, snapshot) });
     },
 
@@ -369,6 +408,53 @@ export const useApp = create<AppState>((set, get) => {
       }
     },
 
+    navBack: [],
+    navForward: [],
+    navigate(focus, scope, selection) {
+      const s = get();
+      const here: NavPoint = { focus: s.focus, scope: s.focusScope, selection: s.selection };
+      const next: NavPoint = { focus, scope: scope ?? s.focusScope, selection: selection === undefined ? s.selection : selection };
+      if (sameNav(here, next)) return;
+      set({ navBack: [...s.navBack, here].slice(-NAV_LIMIT), navForward: [] });
+      s.setFocus(next.focus, next.scope);
+      if (selection !== undefined) s.select(selection);
+    },
+    goBack() {
+      const s = get();
+      const prev = s.navBack[s.navBack.length - 1];
+      if (!prev) return;
+      set({ navBack: s.navBack.slice(0, -1), navForward: [...s.navForward, { focus: s.focus, scope: s.focusScope, selection: s.selection }] });
+      s.setFocus(prev.focus, prev.scope);
+      s.select(prev.selection);
+    },
+    goForward() {
+      const s = get();
+      const next = s.navForward[s.navForward.length - 1];
+      if (!next) return;
+      set({ navForward: s.navForward.slice(0, -1), navBack: [...s.navBack, { focus: s.focus, scope: s.focusScope, selection: s.selection }] });
+      s.setFocus(next.focus, next.scope);
+      s.select(next.selection);
+    },
+
+    explorer: loadExplorer(),
+    setExplorer(explorer) {
+      set({ explorer });
+      try {
+        localStorage.setItem(EXPLORER_KEY, explorer ?? '');
+      } catch {
+        /* keep it for this session */
+      }
+    },
+
+    setEntries(patches) {
+      const edits = { ...get().entryEdits };
+      for (const [target, patch] of Object.entries(patches)) {
+        if (patch === null) delete edits[target];
+        else edits[target] = clean({ ...edits[target], ...patch });
+      }
+      applyEntries(edits);
+    },
+
     applySnapshot(snapshot) {
       const { tree, expanded, visEdges, viewAllowed } = get();
       if (!tree) return;
@@ -384,15 +470,18 @@ export const useApp = create<AppState>((set, get) => {
 });
 
 // Apply at most one snapshot per ~200ms and only when the browser is ready to
-// paint, so large graphs don't fall behind the simulation.
+// paint, so large graphs don't fall behind the simulation. On a map so big that
+// redrawing it takes longer than that, wait four redraws between snapshots:
+// the numbers update less often, but the page never stops responding.
 const MIN_APPLY_MS = 200;
 let latest: Snapshot | null = null;
 let scheduled = false;
 let lastApply = 0;
+let redrawMs = 0;
 const flush = () => {
   scheduled = false;
   if (!latest) return;
-  const wait = MIN_APPLY_MS - (performance.now() - lastApply);
+  const wait = Math.max(MIN_APPLY_MS, redrawMs * 4) - (performance.now() - lastApply);
   if (wait > 0) {
     scheduled = true;
     setTimeout(() => requestAnimationFrame(flush), wait);
@@ -402,6 +491,11 @@ const flush = () => {
   latest = null;
   lastApply = performance.now();
   useApp.getState().applySnapshot(snap);
+  // React renders the change before the next frame: the time until then is the redraw.
+  const started = lastApply;
+  requestAnimationFrame(() => {
+    redrawMs = Math.min(5000, performance.now() - started);
+  });
 };
 worker.onmessage = (ev: MessageEvent<Snapshot>) => {
   latest = ev.data;

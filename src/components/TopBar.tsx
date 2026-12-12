@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../state/store';
 import { validateGraph } from '../model/graph';
 import { GuidePage } from './GuidePage';
@@ -18,6 +18,13 @@ if (backFromSignIn) {
 }
 
 const LEVELS = ['Services', 'Modules', 'Functions'];
+/** With folders: what each button shows, and how to open the map for it. */
+const FOLDER_LEVELS: { label: string; level: number; through?: boolean }[] = [
+  { label: 'Services', level: 0 },
+  { label: 'Folders', level: 1 },
+  { label: 'Modules', level: 1, through: true },
+  { label: 'Functions', level: Infinity },
+];
 
 export function TopBar({ mode }: { mode: Mode }) {
   const graph = useApp((s) => s.graph);
@@ -46,12 +53,19 @@ export function TopBar({ mode }: { mode: Mode }) {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  // Which level button matches the current expansion, if any.
-  const levels = Math.min(LEVELS.length, tree.maxDepth + 1);
-  const activeLevel = Array.from({ length: levels }, (_, i) => i).find((l) => {
-    const want = tree.expandedForLevel(l === levels - 1 ? Infinity : l);
+  // The zoom buttons, and which one matches the current expansion, if any.
+  const levelSpecs = useMemo(() => {
+    if (tree.hasFolders) return FOLDER_LEVELS;
+    const n = Math.min(LEVELS.length, tree.maxDepth + 1);
+    return LEVELS.slice(0, n).map((label, i) => ({ label, level: i === n - 1 ? Infinity : i, through: false }));
+  }, [tree]);
+  const activeLevel = levelSpecs.findIndex((l) => {
+    const want = tree.expandedForLevel(l.level, l.through);
     return want.size === expanded.size && [...want].every((x) => expanded.has(x));
   });
+  const explorer = useApp((s) => s.explorer);
+  const setExplorer = useApp((s) => s.setExplorer);
+  const hasEntries = graph.entrypoints.length > 0;
 
   const onFile = async (f: File) => {
     try {
@@ -86,16 +100,21 @@ export function TopBar({ mode }: { mode: Mode }) {
         {graph.description && <span className="graph-sub">{graph.description}</span>}
       </div>
       <div className="seg" role="group" aria-label="Zoom level">
-        {Array.from({ length: levels }, (_, i) => (
-          <button
-            key={i}
-            className={activeLevel === i ? 'active' : ''}
-            onClick={() => setLevel(i === levels - 1 ? Infinity : i)}
-          >
-            {LEVELS[i]}
+        {levelSpecs.map((l, i) => (
+          <button key={l.label} className={activeLevel === i ? 'active' : ''} onClick={() => setLevel(l.level, l.through)}>
+            {l.label}
           </button>
         ))}
       </div>
+      {hasEntries && (
+        <button
+          className={`btn ${explorer ? 'on' : ''}`}
+          onClick={() => setExplorer(explorer ? null : 'flows')}
+          title="Flows, hotspots and the traffic mix"
+        >
+          <Icon name="layers" size={15} /> Explore
+        </button>
+      )}
       <button
         className={`btn icon-btn ${showLabels ? 'on' : ''}`}
         onClick={() => setShowLabels(!showLabels)}

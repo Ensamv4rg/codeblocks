@@ -30,7 +30,7 @@ export const IO_BASE_MS: Record<IoClass, number> = {
 };
 
 const DEFAULT_IO: Record<NodeKind, IoClass> = {
-  service: 'cpu', module: 'cpu', class: 'cpu', function: 'cpu', client: 'cpu',
+  service: 'cpu', folder: 'cpu', module: 'cpu', class: 'cpu', function: 'cpu', client: 'cpu',
   datastore: 'db', external: 'http', queue: 'queue', model: 'cpu',
 };
 

@@ -1,14 +1,35 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Panel } from '@xyflow/react';
 import { IMPACT_TERM, useApp } from '../state/store';
 import type { FocusScope } from '../model/tree';
 import type { GraphNode } from '../model/types';
 import { Icon } from './Icons';
+import { flowLabel } from '../model/flows';
 
 const KIND_ORDER: Record<string, number> = {
-  service: 0, module: 1, class: 2, function: 3, external: 4, datastore: 5, queue: 6, client: 7, model: 8,
+  flow: 0, service: 1, folder: 2, module: 3, class: 4, function: 5, external: 6, datastore: 7, queue: 8, client: 9, model: 10,
 };
-const MAX_SUGGESTIONS = 8;
+const MAX_SUGGESTIONS = 10;
+
+/** What the search looks for. "flow" finds entrypoints by their route or name. */
+type Find = 'all' | 'flow' | 'function' | 'class' | 'module' | 'folder' | 'service' | 'data' | 'model';
+const FINDS: { id: Find; label: string; kinds?: string[] }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'flow', label: 'Flows', kinds: ['flow'] },
+  { id: 'function', label: 'Functions', kinds: ['function'] },
+  { id: 'class', label: 'Classes', kinds: ['class'] },
+  { id: 'module', label: 'Modules', kinds: ['module', 'folder'] },
+  { id: 'service', label: 'Services', kinds: ['service'] },
+  { id: 'data', label: 'Databases & APIs', kinds: ['datastore', 'external', 'queue'] },
+  { id: 'model', label: 'Data models', kinds: ['model'] },
+];
+
+interface Hit {
+  /** The node to show: for a flow, its entrypoint's target. */
+  n: GraphNode;
+  kind: string;
+  label: string;
+}
 
 const SCOPES: { id: FocusScope; label: string; title: string }[] = [
   { id: 'match', label: 'Only these', title: 'Show only what matches' },
@@ -24,8 +45,26 @@ export function FocusBar() {
   const focus = useApp((s) => s.focus);
   const scope = useApp((s) => s.focusScope);
   const allowed = useApp((s) => s.allowed);
-  const setFocus = useApp((s) => s.setFocus);
-  const select = useApp((s) => s.select);
+  const navigate = useApp((s) => s.navigate);
+  const goBack = useApp((s) => s.goBack);
+  const goForward = useApp((s) => s.goForward);
+  const canBack = useApp((s) => s.navBack.length > 0);
+  const canForward = useApp((s) => s.navForward.length > 0);
+  const entrypoints = useApp((s) => s.graph.entrypoints);
+  const [find, setFind] = useState<Find>('all');
+  const setFocus = (terms: string[], sc?: FocusScope) => navigate(terms, sc);
+
+  // Alt+Left / Alt+Right: back and forward, like a browser.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+      e.preventDefault();
+      if (e.key === 'ArrowLeft') goBack();
+      else goForward();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [goBack, goForward]);
   const tree = useApp((s) => s.tree);
   const byId = tree.byId;
   const total = useMemo(() => [...tree.byId.keys()].filter((id) => !tree.isGroup(id)).length, [tree]);
@@ -34,26 +73,39 @@ export function FocusBar() {
   const [open, setOpen] = useState(false);
 
   // Names indexed once per graph: searching stays fast on very large projects.
-  const index = useMemo(
-    () => [...tree.byId.values()].map((n) => ({ n, name: n.name.toLowerCase(), id: n.id.toLowerCase() })),
-    [tree],
-  );
+  const index = useMemo(() => {
+    const out: (Hit & { name: string; id: string })[] = [];
+    for (const n of tree.byId.values()) out.push({ n, kind: n.kind, label: n.name, name: n.name.toLowerCase(), id: n.id.toLowerCase() });
+    // Flows: found by route ("orders create", "/orders/{id}") or name.
+    for (const ep of entrypoints) {
+      const n = tree.byId.get(ep.target);
+      if (!n) continue;
+      const label = flowLabel(ep.name);
+      out.push({ n, kind: 'flow', label, name: label.toLowerCase(), id: ep.name.toLowerCase() });
+    }
+    return out;
+  }, [tree, entrypoints]);
   const suggestions = useMemo(() => {
     const q = draft.trim().toLowerCase();
     if (q.length < 2) return [];
-    const scored: { n: GraphNode; score: number }[] = [];
+    const kinds = FINDS.find((f) => f.id === find)?.kinds;
+    // Every word must appear: "orders create" finds POST /api/orders/Create.
+    const words = q.split(/\s+/);
+    const scored: { h: Hit; score: number }[] = [];
     for (const x of index) {
+      if (kinds && !kinds.includes(x.kind)) continue;
       let score: number;
       if (x.name === q) score = 0;
       else if (x.name.startsWith(q)) score = 1;
       else if (x.name.includes(q)) score = 2;
       else if (x.id.includes(q)) score = 3;
+      else if (words.length > 1 && words.every((w) => x.name.includes(w) || x.id.includes(w))) score = 4;
       else continue;
-      scored.push({ n: x.n, score: score * 10 + (KIND_ORDER[x.n.kind] ?? 9) });
+      scored.push({ h: x, score: score * 20 + (KIND_ORDER[x.kind] ?? 19) });
     }
-    scored.sort((a, b) => a.score - b.score || a.n.name.length - b.n.name.length);
-    return scored.slice(0, MAX_SUGGESTIONS).map((s) => s.n);
-  }, [draft, index]);
+    scored.sort((a, b) => a.score - b.score || a.h.label.length - b.h.label.length);
+    return scored.slice(0, MAX_SUGGESTIONS).map((s) => s.h);
+  }, [draft, index, find]);
 
   const where = (n: GraphNode) => {
     const parts: string[] = [];
@@ -65,10 +117,11 @@ export function FocusBar() {
     return parts.join(' › ');
   };
 
-  const pick = (n: GraphNode) => {
+  const pick = (h: Hit, add = false) => {
+    const n = h.n;
     const term = `=${n.id}`;
-    setFocus(focus.includes(term) ? focus : [...focus, term], 'path');
-    select({ type: 'node', id: n.id });
+    // A new search replaces what's shown; Shift adds to it.
+    navigate(add ? (focus.includes(term) ? focus : [...focus, term]) : [term], 'path', { type: 'node', id: n.id });
     // Bring its details into view in the side panel.
     requestAnimationFrame(() => document.querySelector('.selected-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
     setDraft('');
@@ -96,6 +149,8 @@ export function FocusBar() {
   return (
     <Panel position="top-left" className="focus-bar">
       <div className={`focus-input ${focus.length ? 'active' : ''}`}>
+        <button className="nav-btn" onClick={goBack} disabled={!canBack} title="Back (Alt+←)" aria-label="Back">‹</button>
+        <button className="nav-btn" onClick={goForward} disabled={!canForward} title="Forward (Alt+→)" aria-label="Forward">›</button>
         <Icon name="filter" size={15} />
         {focus.map((t) => (
           <span key={t} className="focus-chip" title={t.startsWith('=') ? t.slice(1) : `matches "${t}"`}>
@@ -123,7 +178,7 @@ export function FocusBar() {
               setHi((hi - 1 + suggestions.length) % suggestions.length);
             } else if (e.key === 'Enter') {
               // Enter picks the highlighted suggestion; Ctrl/Cmd+Enter keeps the text as a filter.
-              if (showList && !e.ctrlKey && !e.metaKey) pick(suggestions[hi]);
+              if (showList && !e.ctrlKey && !e.metaKey) pick(suggestions[hi], e.shiftKey);
               else addText();
             } else if (e.key === 'Backspace' && !draft && focus.length) setFocus(focus.slice(0, -1));
             else if (e.key === 'Escape') {
@@ -131,31 +186,41 @@ export function FocusBar() {
               setOpen(false);
             }
           }}
-          placeholder={focus.length ? 'Add another…' : 'Find a service, module or function…'}
+          placeholder={focus.length ? 'Find something else…' : 'Find a route, function, module or table…'}
           spellCheck={false}
           aria-label="Find and focus"
           aria-expanded={showList}
           aria-autocomplete="list"
         />
       </div>
-      {showList && (
-        <ul className="focus-suggest" role="listbox">
-          {suggestions.map((n, i) => (
-            <li key={n.id} role="option" aria-selected={i === hi}>
-              <button
-                className={i === hi ? 'hi' : ''}
-                onMouseEnter={() => setHi(i)}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pick(n)}
-              >
-                <span className={`kind kind-${n.kind}`}>{n.kind}</span>
-                <span className="s-name">{nameOf(n.id)}</span>
-                <span className="s-where muted">{where(n)}</span>
+      {open && draft.trim().length >= 2 && (
+        <div className="focus-suggest" role="listbox">
+          <div className="find-kinds" onMouseDown={(e) => e.preventDefault()}>
+            {FINDS.map((f) => (
+              <button key={f.id} className={`chip ${find === f.id ? 'on' : ''}`} onClick={() => { setFind(f.id); setHi(0); }}>
+                {f.label}
               </button>
-            </li>
-          ))}
-          <li className="s-hint muted small">Enter shows its data path · Ctrl+Enter filters by the text</li>
-        </ul>
+            ))}
+          </div>
+          {suggestions.length === 0 && <div className="s-hint muted small">Nothing matches{find !== 'all' ? ' in ' + FINDS.find((f) => f.id === find)!.label.toLowerCase() : ''}.</div>}
+          <ul>
+            {suggestions.map((h, i) => (
+              <li key={h.kind + h.n.id + h.label} role="option" aria-selected={i === hi}>
+                <button
+                  className={i === hi ? 'hi' : ''}
+                  onMouseEnter={() => setHi(i)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => pick(h, e.shiftKey)}
+                >
+                  <span className={`kind kind-${h.kind}`}>{h.kind}</span>
+                  <span className="s-name">{h.kind === 'flow' ? h.label : nameOf(h.n.id)}</span>
+                  <span className="s-where muted">{where(h.n)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="s-hint muted small">Enter shows its data path · Shift adds it to the map · Ctrl+Enter filters by the text</div>
+        </div>
       )}
       {focus.length > 0 && (
         <div className="focus-meta">

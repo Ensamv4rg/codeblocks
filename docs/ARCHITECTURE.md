@@ -77,11 +77,15 @@ docs/                    this documentation
 ### From graph.json to pixels
 
 1. **Load.** `validateGraph` (`model/graph.ts`) checks the file and gives every edge a stable id. Entrypoints become links from a synthetic **Clients** node.
-2. **Tree.** `Tree` (`model/tree.ts`) builds the hierarchy from the nodes' `parent` fields: which nodes are groups, which leaves sit under each group, and each node's ancestors. Edges always connect leaves (functions, datastores, external services).
+2. **Tree.** `Tree` (`model/tree.ts`) builds the hierarchy from the nodes' `parent` fields: which nodes are groups, which leaves sit under each group, and each node's ancestors. When a service has more than 16 modules, `withFolders` adds view-only **folder** nodes from the modules' source directories (merging single-child chains such as `Controllers/V1`). They exist only in the viewer; the simulator never sees them. Edges always connect leaves (functions, datastores, external services).
 3. **What's visible.** The store keeps the set of **expanded** groups. `visibleEdges` maps every leaf edge to the visible nodes standing in for its ends (a collapsed group stands in for everything inside it), merging edges that end up between the same two nodes. The **focus** narrows this to an allowed set of leaves (`Tree.focusLeaves`: matches, neighbours, or the data path found by walking edges both ways).
-4. **Layout.** `layout/elk.ts` gives the visible nodes and edges to ELK. Expanded groups become boxes that contain their children, so zooming into one service rearranges only what's needed. Layout runs asynchronously, and the canvas fits the view to the result.
-5. **Draw.** React Flow renders cards (`Nodes.tsx`) and links (`FlowEdge.tsx`). Links are drawn below cards.
+4. **Layout.** `layout/elk.ts` gives the visible nodes and edges to ELK, which runs in its own web worker. Expanded groups become boxes that contain their children. A box that holds only cards (most modules and classes) is laid out directly, its cards in columns by call order, and reaches ELK as one block of known size. ELK is slow on deep maps with many links crossing boxes, so it only arranges services, folders and blocks: together (`INCLUDE_CHILDREN`) on small maps, one box at a time with one link per pair of boxes on large ones. The canvas fits the view to the result.
+5. **Draw.** React Flow renders cards (`Nodes.tsx`) and links (`FlowEdge.tsx`). Links are drawn below cards. On large maps only what's on screen is drawn, and snapshots are spaced at least four redraws apart, so a huge view updates less often but never stops responding.
 6. **Live numbers.** Each simulation snapshot holds metrics for leaf nodes and leaf edges. `rollup` turns them into numbers for what's visible: a collapsed group's latency and errors come from its boundary leaves (the ones called from outside it), and a merged link adds up its traffic. Cards and links read these through selectors, so only what changed re-renders.
+
+### Flows
+
+`model/flows.ts` builds a **flow index** per tree and input size: for each entrypoint, what it reaches, its database round trips and external calls per request (transitive, with loops evaluated at n and switched-off alternatives skipped), and its N+1 sites; for each node, the flows that reach it. The explorer (`Explorer.tsx`: Flows, Hotspots, Traffic) and **Flows through here** read it. `model/traffic.ts` parses request counts and matches them to entrypoints by method and route template. Navigation history (`navigate`, `goBack`, `goForward`) lives in the store.
 
 ### The simulation worker
 

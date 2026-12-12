@@ -9,6 +9,7 @@ import { KIND_LABEL } from './Nodes';
 import { Icon } from './Icons';
 import type { Entrypoint, EntryKind, EntryMetrics, GraphEdge, NodeOverride, Scenario, SimEvent, TrafficPattern } from '../model/types';
 import { ENTRY_KINDS, kindLabel, PATTERNS } from '../model/entries';
+import { flowIndex, flowLabel } from '../model/flows';
 
 // Stable fallbacks so store selectors don't return a new object every time.
 const NO_OVERRIDE: NodeOverride = {};
@@ -393,6 +394,64 @@ function EntryEditor({ id }: { id: string }) {
 }
 
 const ENTRY_LIMIT = 6;
+const FLOWS_SHOWN = 5;
+/** More flows than this on the map at once gets unreadable. */
+const FLOWS_ON_MAP = 40;
+
+/** The flows (entrypoints) whose requests reach this node, the costliest first. */
+function FlowsThrough({ id }: { id: string }) {
+  const tree = useApp((s) => s.tree);
+  const n = useApp((s) => s.params.n);
+  const focus = useApp((s) => s.focus);
+  const navigate = useApp((s) => s.navigate);
+  const [all, setAll] = useState(false);
+  const flows = useMemo(() => {
+    const fi = flowIndex(tree, n);
+    return fi.flowsThrough(id).map((i) => fi.flows[i]).sort((a, b) => b.db - a.db || a.name.localeCompare(b.name));
+  }, [tree, n, id]);
+  if (!flows.length) return null;
+  const isEntry = flows.length === 1 && flows[0].target === id;
+  if (isEntry) return null;
+  const shown = all ? flows : flows.slice(0, FLOWS_SHOWN);
+  const onMap = flows.slice(0, FLOWS_ON_MAP).map((f) => `=${f.target}`);
+  return (
+    <div className="flows-through">
+      <h4>
+        Flows through here <span className="muted small">{flows.length}</span>
+      </h4>
+      <ul className="flow-list">
+        {shown.map((f) => {
+          const on = focus.includes(`=${f.target}`);
+          return (
+            <li key={f.target}>
+              <button className={`flow-row ${on ? 'on' : ''}`} onClick={() => navigate([`=${f.target}`], 'path', { type: 'node', id: f.target })} title={`${f.name}\nShow this flow's path`}>
+                <span className="flow-name">{flowLabel(f.name)}</span>
+                <span className="flow-facts">
+                  <span className="tag">{Math.round(f.db)} db</span>
+                  {f.loops > 0 && <span className="tag bad">N+1 ×{f.loops}</span>}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="row wrap">
+        {flows.length > FLOWS_SHOWN && (
+          <button className="btn small-btn" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${flows.length}`}</button>
+        )}
+        {flows.length > 1 && (
+          <button
+            className="btn small-btn"
+            onClick={() => navigate(onMap, 'path', { type: 'node', id })}
+            title={flows.length > FLOWS_ON_MAP ? `The ${FLOWS_ON_MAP} costliest: more than that is hard to read` : 'Show every flow through here on the map'}
+          >
+            <Icon name="target" size={13} /> {flows.length > FLOWS_ON_MAP ? `Map the top ${FLOWS_ON_MAP}` : 'Map them all'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 const EVENT_ICON: Record<SimEvent['kind'], string> = {
   down: '●', restored: '↻', herd: '⚡', recovered: '✓', stuck: '⚠',
@@ -472,7 +531,7 @@ function NodeSection({ id }: { id: string }) {
   const children = useApp((s) => s.tree.children.get(id) ?? NO_CHILDREN);
   const byId = useApp((s) => s.tree.byId);
   const focus = useApp((s) => s.focus);
-  const setFocus = useApp((s) => s.setFocus);
+  const navigate = useApp((s) => s.navigate);
   if (!node) return null;
 
   const status = nodeStatus(m);
@@ -490,12 +549,13 @@ function NodeSection({ id }: { id: string }) {
       <div className="row">
         <button
           className={`btn small-btn ${focused ? 'on' : ''}`}
-          onClick={() => setFocus(focused ? focus.filter((t) => t !== '=' + id) : [...focus, '=' + id])}
+          onClick={() => navigate(focused ? focus.filter((t) => t !== '=' + id) : [...focus, '=' + id])}
           title="Show only this and what it talks to"
         >
           <Icon name="target" size={14} /> {focused ? 'Unfocus' : 'Focus here'}
         </button>
       </div>
+      {id !== CLIENT_ID && node.kind !== 'model' && <FlowsThrough id={id} />}
       {!isGroup && id !== CLIENT_ID && node.kind !== 'model' && <EntryEditor id={id} />}
 
       {node.cost && (

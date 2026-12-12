@@ -24,7 +24,7 @@ export class Tree {
   readonly allLeaves = new Set<string>();
 
   constructor(readonly graph: CodeGraph) {
-    const nodes = graph.entrypoints.length ? [clientNode(), ...graph.nodes] : graph.nodes;
+    const nodes = withFolders(graph.entrypoints.length ? [clientNode(), ...graph.nodes] : graph.nodes);
     for (const n of nodes) {
       this.byId.set(n.id, n);
       this.children.set(n.id, []);
@@ -65,11 +65,26 @@ export class Tree {
     return leaf;
   }
 
-  /** Set of groups to expand so that everything shallower than `level` is open. */
-  expandedForLevel(level: number): Set<string> {
+  /**
+   * Set of groups to expand so that everything shallower than `level` is open,
+   * and with `throughFolders` every folder too (so modules show).
+   */
+  expandedForLevel(level: number, throughFolders = false): Set<string> {
     const s = new Set<string>();
-    for (const [id, d] of this.depth) if (d < level && this.isGroup(id)) s.add(id);
+    for (const [id, d] of this.depth) {
+      if (!this.isGroup(id)) continue;
+      if (d < level || (throughFolders && this.byId.get(id)?.kind === 'folder')) {
+        s.add(id);
+        if (throughFolders) for (const a of this.ancestors.get(id) ?? []) s.add(a);
+      }
+    }
     return s;
+  }
+
+  /** Whether the viewer grouped modules into folders. */
+  get hasFolders(): boolean {
+    for (const n of this.byId.values()) if (n.kind === 'folder') return true;
+    return false;
   }
 
   private boundaryCache = new Map<string, Set<string>>();
@@ -150,6 +165,64 @@ export class Tree {
   isVisible(id: string, expanded: Set<string>): boolean {
     return (this.ancestors.get(id) ?? []).every((a) => expanded.has(a));
   }
+}
+
+/** More modules than this directly in one group: split them into folders by source directory. */
+const FOLDER_MIN = 16;
+
+/**
+ * Groups the modules of a crowded service into folders by source directory
+ * (Controllers/V1, Services...), so opening the service shows a handful of
+ * folders instead of hundreds of cards. Only the view changes: nodes keep
+ * their ids, and edges still join leaves.
+ */
+export function withFolders(nodes: GraphNode[]): GraphNode[] {
+  const kids = new Map<string, GraphNode[]>();
+  for (const n of nodes) {
+    if (n.kind !== 'module' || !n.parent) continue;
+    let l = kids.get(n.parent);
+    if (!l) kids.set(n.parent, (l = []));
+    l.push(n);
+  }
+  const moved = new Map<string, string>(); // module id -> folder id
+  const folders: GraphNode[] = [];
+  type Item = { n: GraphNode; dirs: string[] };
+  const split = (parent: string, items: Item[], path: string) => {
+    if (items.length <= FOLDER_MIN) return;
+    const buckets = new Map<string, Item[]>();
+    for (const it of items) {
+      if (!it.dirs.length) continue;
+      let b = buckets.get(it.dirs[0]);
+      if (!b) buckets.set(it.dirs[0], (b = []));
+      b.push(it);
+    }
+    for (const [dir, b] of buckets) {
+      if (b.length < 2) continue; // a folder of one module helps nobody
+      // Folders with a single subfolder merge: Controllers/V1.
+      const name = [dir];
+      let rest = b.map((it) => ({ n: it.n, dirs: it.dirs.slice(1) }));
+      while (rest.every((it) => it.dirs.length > 0 && it.dirs[0] === rest[0].dirs[0])) {
+        name.push(rest[0].dirs[0]);
+        rest = rest.map((it) => ({ n: it.n, dirs: it.dirs.slice(1) }));
+      }
+      const sub = path ? `${path}/${name.join('/')}` : name.join('/');
+      const id = `${parent}/@dir:${sub}`;
+      folders.push({ id, name: name.join('/'), kind: 'folder', parent, src: sub + '/', description: `Source folder ${sub}/` });
+      for (const it of b) moved.set(it.n.id, id);
+      split(id, rest, sub);
+    }
+  };
+  for (const [parent, mods] of kids) {
+    if (mods.length <= FOLDER_MIN) continue;
+    split(
+      parent,
+      mods.map((n) => ({ n, dirs: (n.src ?? '').split(/[\\/]/).slice(0, -1).filter(Boolean) })),
+      '',
+    );
+  }
+  if (!folders.length) return nodes;
+  // Each module goes in its deepest folder (split runs parents first, so the last write wins).
+  return [...folders, ...nodes.map((n) => (moved.has(n.id) ? { ...n, parent: moved.get(n.id) } : n))];
 }
 
 export interface VisEdge {

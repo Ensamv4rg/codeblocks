@@ -20,7 +20,7 @@ The example that opens first is a small shop: five services in four languages, w
 
 ## Find your way around
 
-**Zoom.** The *Services / Modules / Functions* buttons set the level for the whole map. Double-click a box, or press its **+**, to open just that one in place. Scroll to zoom the view, and drag to pan. The mini-map in the corner shows where you are.
+**Zoom.** The *Services / Modules / Functions* buttons set the level for the whole map. When a service holds many modules, they are grouped into **folders** by source directory (`Controllers/V1`, `Services`), so opening the service shows a handful of folders instead of hundreds of cards; a *Folders* button then sits between *Services* and *Modules*. Double-click a box, or press its **+**, to open just that one in place. Scroll to zoom the view, and drag to pan. The mini-map in the corner shows where you are.
 
 **Cards.** Each card shows the requests per second it receives, the latency its callers see, its error rate, and its utilisation (how busy it is compared with its capacity). Cards turn amber when they are saturated, slow or degraded, and red when they fail.
 
@@ -34,9 +34,27 @@ The example that opens first is a small shop: five services in four languages, w
 
 **`?` complexity.** A `?` marks code whose cost couldn't be proven, for example a loop that runs until data runs out. It uses an assumed cost of a few milliseconds; its panel says why it couldn't be proven, and **Added latency** models a different cost.
 
+## Explore flows and hotspots
+
+On a large codebase, start from a **flow**: one entrypoint (a route, a job, a screen) and everything one request to it touches. Press **Explore** in the top bar to open the explorer on the left. On narrow windows it slides over the map.
+
+**Flows** lists every entrypoint, grouped by controller or class. Each shows its database round trips per request, **N+1 ×k** when its path makes database calls inside loops, **↗** when the count grows with the input size, and calls to external services. While the simulation runs, it also shows each flow's latency and success. Search by route or name, show one kind, and sort by database calls, by what's slowest or failing right now, or by name. Click a flow to show only its path on the map; Shift+click to add more flows next to it.
+
+**Hotspots** ranks where database load comes from, from the code alone:
+- **Most database calls per request:** the heaviest flows. *Uncertain* marks counts that rely on calls matched by name only.
+- **Database calls inside loops:** N+1 candidates, the most costly first, with how many flows reach each.
+- **Queries the most flows depend on:** shared lookups worth caching or indexing.
+- **Right now, in the simulation:** what is failing or slowest at this moment.
+
+The counts are estimates, with loops counted at the **Input size** n from the Simulation section. They point at where to look; real row counts, indexes and query plans aren't in the code.
+
+**Flows through here.** Select any function, module or folder to see which flows reach it, costliest first. **Show all** lists every one, and **Map them all** puts them on the map together (the 40 costliest, when there are more, so the map stays readable).
+
+**Back and forward.** The ‹ › buttons in the search box, or Alt+← and Alt+→, step through what you looked at, like a browser.
+
 ## Find something and see its data path
 
-Type in the search box at the top left. It suggests services, modules, classes and functions as you type, with where each one lives. Use the arrow keys or the mouse, then press Enter or click.
+Type in the search box at the top left. It suggests routes (as flows), services, folders, modules, classes, functions, databases and data models as you type, with where each one lives. Several words narrow it down: `orders create` finds `POST /orders/Create`. The chips above the suggestions limit it to one kind. Use the arrow keys or the mouse, then press Enter or click; Shift adds the pick to what's shown instead of replacing it.
 
 Picking a suggestion shows its **data path**: everything that leads to it and everything it leads to, all the way to the entrypoints and the databases. Its details open in the side panel.
 
@@ -137,6 +155,14 @@ The **Entrypoints** list shows each one with its kind and how its traffic arrive
 Every pattern keeps the average rate you set, so switching patterns changes the shape of the traffic, not its volume.
 
 **Add an entrypoint.** Select any function, with the search box or on the map, and press **Make this an entrypoint**. Use this for whatever the scanner can't know: a function called by a third-party webhook, a job started by another system, or a screen in a language the scanner doesn't read.
+
+### The traffic mix
+
+Some endpoints get far more traffic than others. The **Traffic** tab of the explorer sets the mix for all entrypoints at once:
+- **All traffic** scales every entrypoint together and keeps the mix.
+- **Same for every route** and **Mostly reads** (GETs four times as often as writes, same total) are quick starting points.
+- **From real counts:** paste request counts per route, or open a file, from access logs, an APM tool or your API gateway. One per line (`GET /orders 1200`, or `1200 GET /orders` as `uniq -c` prints it), CSV or TSV with method, route and count, or JSON (`{"GET /orders": 1200}` or a list of objects with `route`/`path`, `method` and `count`/`hits`). Say what period the counts cover, and each entrypoint's rate becomes its count divided by that period. Concrete paths match their route templates: `/api/v2/orders/42` counts for `/api/v{version}/orders/{id}`, and prefers the version-2 controller when versions share a route. Routes not in the counts are switched off, or keep their rate if you choose. Scheduled jobs and background services are left alone, since they don't appear in request logs. Lines that matched nothing are listed so you can check them.
+- **Each entrypoint** shows its share of all traffic, and its rate can be typed in directly (0 switches it off).
 
 **Your changes are remembered** for that graph in this browser. **Reset to scanned** undoes them all. The download button in the top bar saves the map as graph.json, with your entrypoints included, so you can share it or open it elsewhere.
 

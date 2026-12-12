@@ -4,6 +4,8 @@
 export type NodeKind =
   | 'service'
   | 'module'
+  /** A source directory: added by the viewer to group many modules, never in graph.json. */
+  | 'folder'
   | 'class'
   | 'function'
   | 'datastore'

@@ -221,6 +221,16 @@ Ranking a large backend's endpoints by database round trips put a few endpoints 
 
 Rescanning, the top endpoints' counts fell several-fold, and what remained matched the code: one query per item where the code really loops. Real N+1 sites were all kept; the ones that disappeared were single queries with nested projections. Many functions dropped to O(1), mostly queries whose `OrderBy` and `Sum` run in the database.
 
+## 19. Navigating a large codebase
+
+A large backend made the map hard to use: one service held hundreds of modules in a flat row, and isolating a data path was the only way in. Starting from flows turned out to be the natural way to move around:
+- **Flows and hotspots.** An explorer lists every entrypoint with what one request costs it (database round trips, N+1 sites, external calls), grouped by controller, and ranks the hotspots. Any function or module lists the flows that reach it, with **Show all** and a capped **Map them all**.
+- **Folders.** Crowded services are grouped by source directory, a level between services and modules.
+- **Search and history.** Search finds routes, filters by kind, and every jump can be undone with back and forward.
+- **Traffic mix.** Real request counts from logs or an APM tool set each entrypoint's rate, matched to route templates.
+
+**Layout was the real bottleneck.** Focusing a flow through 40 modules froze the page for over a minute: ELK's joint hierarchical layout grows steeply with links that cross boxes. Boxes that hold only cards are now laid out directly in columns, ELK arranges only the boxes above them, and it runs in a web worker. The same flow lays out in about a second, and a huge view stays responsive because snapshots are spaced by how long a redraw takes.
+
 ## What's next
 
 - **More languages**: Kotlin, Swift, PHP, Ruby. Also service URLs from Kubernetes manifests.

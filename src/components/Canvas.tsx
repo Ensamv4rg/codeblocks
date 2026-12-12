@@ -12,6 +12,8 @@ import { nodeStatus, statusColor } from './format';
 import { themeMeta, tokens, type Effects, type Mode } from '../theme/themes';
 
 const nodeTypes = { card: CardNode, box: GroupBox };
+/** Cards on the map above which only what's on screen is drawn. */
+const BIG_MAP = 120;
 const edgeTypes = { flow: FlowEdge };
 
 export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
@@ -36,7 +38,9 @@ export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
       setNodes(res.nodes);
       setEdges(res.edges);
       // Fit to ELK's bounds: measured sizes can be stale when a node id changes from box to card.
-      requestAnimationFrame(() => fitBounds(res.bounds, { padding: 0.06, duration: 450 }));
+      if (res.bounds.width > 0 && res.bounds.height > 0) {
+        requestAnimationFrame(() => fitBounds(res.bounds, { padding: 0.06, duration: 450 }));
+      }
     });
     return () => {
       cancelled = true;
@@ -55,6 +59,8 @@ export function Canvas({ mode, effects }: { mode: Mode; effects: Effects }) {
       onPaneClick={() => select(null)}
       onNodeDoubleClick={(_, n) => toggleExpand(n.id)}
       nodesConnectable={false}
+      // Big maps: draw only what's on screen.
+      onlyRenderVisibleElements={nodes.length > BIG_MAP}
       zoomOnDoubleClick={false}
       minZoom={0.05}
       maxZoom={2.5}
